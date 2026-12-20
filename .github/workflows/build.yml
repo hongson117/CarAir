@@ -1,0 +1,49 @@
+name: Build CarAir RootHide Deb
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout CarAir
+        uses: actions/checkout@v4
+
+      - name: Install Packaging Dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install ldid dpkg
+
+      - name: Setup RootHide Theos & iOS 16.5 SDK
+        run: |
+          export THEOS="$RUNNER_TEMP/theos"
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          curl -fsSL -o "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" \
+            "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -xf "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" -C "$THEOS/sdks"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Build RootHide Package
+        run: |
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+
+      - name: Inspect Generated Deb
+        run: |
+          ls -lh packages/*.deb
+          dpkg-deb -I packages/*.deb
+          dpkg-deb -c packages/*.deb
+
+      - name: Upload Deb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarAir-roothide-deb
+          path: packages/*.deb
+          if-no-files-found: error

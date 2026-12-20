@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>CarAir — Chia Đôi Màn Hình &amp; Giả Lập</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>label</key>
+			<string>Bật CarAir</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>deskSimulatorEnabled</string>
+			<key>label</key>
+			<string>Giả lập CarPlay ngay trên iPhone</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Bật / Tắt nhanh màn Giả lập</string>
+			<key>action</key>
+			<string>toggleDeskSimulator</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Âm Thanh &amp; Chạy Nền</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>audioMixEnabled</string>
+			<key>label</key>
+			<string>Trộn âm thanh YouTube + Giọng Maps</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>keepAliveWhenLocked</string>
+			<key>label</key>
+			<string>Giữ chạy khi tắt / khóa màn hình</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>showDiagnosticHUD</string>
+			<key>label</key>
+			<string>Hiện thanh trạng thái chẩn đoán trên xe</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Hệ Thống</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Áp dụng &amp; Respring (sbreload)</string>
+			<key>action</key>
+			<string>respringDevice</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>CarAir</string>
+</dict>
+</plist>
