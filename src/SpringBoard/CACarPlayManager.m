@@ -60,9 +60,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
 @property (nonatomic, strong) UILabel *hudLabel;
 
-// Off-screen holder view used ONLY when PC USB Head-Unit Simulator is active without a physical car display
-// (never added to any iPhone main-screen UIWindow, so the iPhone screen stays 100% untouched!)
-@property (nonatomic, strong) UIView *offscreenHeadUnitContainer;
+// Off-screen holder window placed at (-3000, -3000) outside the iPhone's [0..414, 0..736] display bounds
+// so _UIScenePresentationView keeps GPU IOSurface hosting=YES for USB PC Head-Unit streaming while 0 pixels touch the iPhone screen!
+@property (nonatomic, strong) UIWindow *offscreenHeadUnitWindow;
 
 // Wireless CarPlay Wi-Fi Drop Grace & Auto-Resume Snapshot
 @property (nonatomic, strong) NSTimer *wirelessGraceTimer;
@@ -345,18 +345,40 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             }
         }
     } else {
-        // Off-screen USB PC Head-Unit Simulator mode: keep carWorkspace laid out at contentFrame
-        // inside an unattached off-screen container (ZERO UI on the iPhone's physical screen!)
+        // Off-screen USB PC Head-Unit Simulator mode: mount inside a non-interactive off-screen UIWindow at (-3000, -3000)
+        // so _UIScenePresentationView has a valid UIWindow (keeping Metal/OpenGL GPU IOSurface layers live at 60fps!)
+        // while ZERO pixels or touches ever touch the visible iPhone screen!
         self.isConnectedToExternalCarPlay = [screenID isEqualToString:@"HEADUNIT_USB_SIM"];
-        if (!self.offscreenHeadUnitContainer) {
-            self.offscreenHeadUnitContainer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height)];
+        if (!self.offscreenHeadUnitWindow) {
+            UIWindowScene *mainWS = nil;
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if ([sc isKindOfClass:[UIWindowScene class]] && ((UIWindowScene *)sc).screen == [UIScreen mainScreen]) {
+                    mainWS = (UIWindowScene *)sc;
+                    break;
+                }
+            }
+            UIWindow *offWin = mainWS
+                ? [[UIWindow alloc] initWithWindowScene:mainWS]
+                : [[UIWindow alloc] initWithFrame:CGRectMake(-3000.0, -3000.0, contentFrame.size.width, contentFrame.size.height)];
+            offWin.windowLevel = UIWindowLevelNormal - 100.0;
+            offWin.userInteractionEnabled = NO;
+            offWin.clipsToBounds = YES;
+            CACarPlayRootHostVC *offVC = [[CACarPlayRootHostVC alloc] init];
+            offWin.rootViewController = offVC;
+            offWin.hidden = NO;
+            self.offscreenHeadUnitWindow = offWin;
         }
-        self.offscreenHeadUnitContainer.frame = CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height);
-        if (self.carWorkspace.view.superview != self.offscreenHeadUnitContainer) {
+        self.offscreenHeadUnitWindow.frame = CGRectMake(-3000.0, -3000.0, contentFrame.size.width, contentFrame.size.height);
+        UIViewController *offVC = self.offscreenHeadUnitWindow.rootViewController;
+        if (self.carWorkspace.parentViewController != offVC) {
+            [self.carWorkspace willMoveToParentViewController:nil];
             [self.carWorkspace.view removeFromSuperview];
-            [self.offscreenHeadUnitContainer addSubview:self.carWorkspace.view];
+            [self.carWorkspace removeFromParentViewController];
+            [offVC addChildViewController:self.carWorkspace];
+            [offVC.view addSubview:self.carWorkspace.view];
+            [self.carWorkspace didMoveToParentViewController:offVC];
         }
-        self.carWorkspace.view.frame = self.offscreenHeadUnitContainer.bounds;
+        self.carWorkspace.view.frame = CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height);
         [self.carWorkspace.view setNeedsLayout];
         [self.carWorkspace.view layoutIfNeeded];
     }
@@ -580,7 +602,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.carWorkspace = nil;
     }
     [self teardownCarDisplayWindowsOnly];
-    self.offscreenHeadUnitContainer = nil;
+    if (self.offscreenHeadUnitWindow) {
+        self.offscreenHeadUnitWindow.hidden = YES;
+        self.offscreenHeadUnitWindow.rootViewController = nil;
+        self.offscreenHeadUnitWindow = nil;
+    }
     self.hudLabel = nil;
     [self broadcastStateToCarPlayApp];
 }

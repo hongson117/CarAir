@@ -521,10 +521,6 @@ static void CAStartCarPlayAppUDPListener(void) {
                     if ([sub isEqualToString:@"HELLO"]) {
                         CAReconcileCarPlayApplicationLibrary(nil);
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT] Connected to real com.apple.CarPlayApp (pid=%d)! Forwarding CP_ATTACH to SpringBoard.", getpid());
-                        NSString *ack = [NSString stringWithFormat:@"HU_ACK|pid=%d|apps=%lu",
-                                         getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
-                        NSData *ackData = [ack dataUsingEncoding:NSUTF8StringEncoding];
-                        sendto(gCPListenFD, ackData.bytes, ackData.length, 0, (const struct sockaddr *)&peer, plen);
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", simMetrics]);
                     } else if ([sub isEqualToString:@"TAP_ICON"] && parts.count >= 3) {
                         NSString *bid = parts[2];
@@ -540,6 +536,10 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_HOME");
                         CASendToSpringBoard(@"CP_HOME");
                     }
+                    NSString *ack = [NSString stringWithFormat:@"HU_OK|pid=%d|apps=%lu",
+                                     getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
+                    NSData *ackData = [ack dataUsingEncoding:NSUTF8StringEncoding];
+                    sendto(gCPListenFD, ackData.bytes, ackData.length, 0, (const struct sockaddr *)&peer, plen);
                 }
             }
         });

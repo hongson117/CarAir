@@ -327,6 +327,10 @@ struct SBIconImageInfo {
 - (BOOL)suspendedUnderLockManager:(id)mgr shouldPreventSuspendUnderLockForScene:(FBScene *)scene;
 @end
 
+@interface SBSApplicationCarPlayService : NSObject
+- (void)fetchIconStateForVehicleId:(NSString *)vehicleID withCompletion:(void (^)(id state, NSError *error))completion;
+@end
+
 @interface SBBacklightController : NSObject
 + (instancetype)sharedInstance;
 - (BOOL)screenIsOn;

@@ -23,6 +23,7 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 @property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, strong) CAWazeBubbleView *renderBubble;
+@property (nonatomic, strong) id carPlayServiceClient;
 @property (nonatomic, assign) int lastKnownCarPlayAppPID;
 @property (nonatomic, assign) NSTimeInterval lastCarPlayLaunchAttemptAt;
 @property (nonatomic, copy) NSArray<NSDictionary *> *cachedHomeHitBoxes;
@@ -101,65 +102,95 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             }
         }
     }
-    return 0;
+    return self.lastKnownCarPlayAppPID;
 }
 
 - (void)ensureCarPlayAppProcessLaunchedAndHandshaken {
     int pid = [self runningCarPlayAppPID];
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (pid <= 0 && (now - self.lastCarPlayLaunchAttemptAt) > 4.0) {
+    if (pid <= 0 && (now - self.lastCarPlayLaunchAttemptAt) > 5.0) {
         self.lastCarPlayLaunchAttemptAt = now;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
-            if (sys && [sys respondsToSelector:@selector(openApplication:withOptions:originator:requestID:completion:)]) {
-                NSDictionary *opts = @{ @"__ActivateSuspended" : @YES };
-                [sys openApplication:@"com.apple.CarPlayApp"
-                         withOptions:opts
-                          originator:nil
-                           requestID:nil
-                          completion:^(NSError *err) {
-                    CALogInfo(@"CARPLAY", @"Requested background launch of real com.apple.CarPlayApp for USB Head-Unit (err=%@)", err);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                        [self sendCommandViaCarPlayApp:@"HELLO|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
-                    });
+        // Wake com.apple.CarPlayApp.service via Apple's BoardServices client SBSApplicationCarPlayService!
+        Class sbsCls = NSClassFromString(@"SBSApplicationCarPlayService");
+        if (sbsCls) {
+            SBSApplicationCarPlayService *svc = [[sbsCls alloc] init];
+            self.carPlayServiceClient = svc;
+            if ([svc respondsToSelector:@selector(fetchIconStateForVehicleId:withCompletion:)]) {
+                [svc fetchIconStateForVehicleId:@"CarAirUSBHeadUnit" withCompletion:^(__unused id st, NSError *err) {
+                    CALogInfo(@"CARPLAY", @"Woke com.apple.CarPlayApp.service via SBSApplicationCarPlayService (err=%@)", err);
+                    [self sendCommandViaCarPlayApp:@"HELLO|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
                 }];
             }
-        });
-    } else if (pid > 0 && ![CACarPlayManager shared].carWorkspace) {
-        [self sendCommandViaCarPlayApp:@"HELLO|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
+        }
     }
 }
 
 - (BOOL)sendCommandViaCarPlayApp:(NSString *)simSubcommand {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return NO;
-    struct timeval tv;
-    tv.tv_sec = 0;
-    tv.tv_usec = 180000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    BOOL gotAck = NO;
+    if (fd >= 0) {
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 120000; // 120ms fast local loopback check
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(49723);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(49723);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-    NSString *pkt = [NSString stringWithFormat:@"HU_SIM|%@", simSubcommand];
-    NSData *d = [pkt dataUsingEncoding:NSUTF8StringEncoding];
-    ssize_t sent = sendto(fd, d.bytes, d.length, 0, (const struct sockaddr *)&addr, sizeof(addr));
-    if ([simSubcommand hasPrefix:@"HELLO"]) {
+        NSString *pkt = [NSString stringWithFormat:@"HU_SIM|%@", simSubcommand];
+        NSData *d = [pkt dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(fd, d.bytes, d.length, 0, (const struct sockaddr *)&addr, sizeof(addr));
+
         char buf[256];
         ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, NULL, NULL);
         if (n > 0) {
             buf[n] = '\0';
             NSString *ack = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
-            if ([ack hasPrefix:@"HU_ACK|pid="]) {
-                self.lastKnownCarPlayAppPID = [[[ack substringFromIndex:11] componentsSeparatedByString:@"|"].firstObject intValue];
+            if ([ack hasPrefix:@"HU_OK|pid="]) {
+                self.lastKnownCarPlayAppPID = [[[ack substringFromIndex:10] componentsSeparatedByString:@"|"].firstObject intValue];
+                gotAck = YES;
             }
         }
+        close(fd);
     }
-    close(fd);
-    return (sent > 0);
+
+    if (gotAck) return YES;
+
+    // Fallback if com.apple.CarPlayApp is asleep (no physical car plugged in and launchd hasn't woken it yet):
+    // execute directly on CACarPlayManager so the USB PC Head-Unit NEVER drops a single click!
+    CGRect cf = CGRectMake(0, 0, 582, 360);
+    CGSize fs = CGSizeMake(640, 360);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([simSubcommand hasPrefix:@"HELLO"]) {
+            [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf
+                                                            fullScreenSize:fs
+                                                                 dockRight:YES
+                                                                  wireless:YES
+                                                                  screenID:@"HEADUNIT_USB_SIM"];
+        } else if ([simSubcommand hasPrefix:@"TAP_SPLIT"]) {
+            [[CACarPlayManager shared] handleCarPlayToggleSplitWithContentFrame:cf
+                                                                 fullScreenSize:fs
+                                                                      dockRight:YES
+                                                                       wireless:YES
+                                                                       screenID:@"HEADUNIT_USB_SIM"];
+        } else if ([simSubcommand hasPrefix:@"TAP_HOME"]) {
+            [[CACarPlayManager shared] handleCarPlayHomeOrHide];
+        } else if ([simSubcommand hasPrefix:@"TAP_ICON|"]) {
+            NSArray<NSString *> *parts = [simSubcommand componentsSeparatedByString:@"|"];
+            if (parts.count >= 2 && [parts[1] length] > 0) {
+                [[CACarPlayManager shared] handleCarPlayOpenBundleID:parts[1]
+                                                        contentFrame:cf
+                                                      fullScreenSize:fs
+                                                           dockRight:YES
+                                                            wireless:YES
+                                                            screenID:@"HEADUNIT_USB_SIM"];
+            }
+        }
+    });
+    return YES;
 }
 
 #pragma mark - Off-Screen GPU FBSceneSnapshot Compositor (1280x720 @ 2x JPEG, Zero UI on iPhone Screen!)
