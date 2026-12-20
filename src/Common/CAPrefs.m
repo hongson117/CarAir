@@ -155,7 +155,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 
     NSNumber *ratio = dict[@"splitRatio"];
     CGFloat r = (ratio != nil) ? (CGFloat)ratio.doubleValue : 0.50;
-    if (r < 0.28 || r > 0.72) r = 0.50;
+    if (r < 0.25 || r > 0.75) r = 0.50;
     self.splitRatio = r;
 
     NSNumber *scale = dict[@"contentScale"];

@@ -137,6 +137,8 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>Chia Đôi Màn Hình (Split-Screen)</string>
+			<key>footerText</key>
+			<string>Màn hình trên xe được giữ tối giản sạch sẽ tuyệt đối (không để nút lộn xộn đè lên hình): kéo trực tiếp vạch mảnh ở giữa màn hình để chỉnh độ rộng hai bên, chạm đúp vào vạch giữa để đảo Trái ↔ Phải, hoặc nhập chính xác số % tỷ lệ khung Trái (25 – 75%) tại đây.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -161,6 +163,28 @@
 			<true/>
 			<key>get</key>
 			<string>rightAppNameString:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Đảo nhanh Khung Trái ↔ Khung Phải</string>
+			<key>action</key>
+			<string>swapDefaultLeftRightApps</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>Tỷ lệ Khung Trái (%) [25 – 75]</string>
+			<key>placeholder</key>
+			<string>Ví dụ: 50, 55, 62</string>
+			<key>isNumeric</key>
+			<true/>
+			<key>get</key>
+			<string>readSplitPercentString:</string>
+			<key>set</key>
+			<string>setSplitPercentString:specifier:</string>
 		</dict>
 		<dict>
 			<key>cell</key>

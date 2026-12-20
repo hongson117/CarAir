@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-CarAir v2.0.0 — Windows / macOS PC USB CarPlay Head-Unit Emulator
-Streams the live multi-process CarPlay Head-Unit output (com.apple.CarPlayApp <-> SpringBoard)
-from a USB-connected iPhone directly onto your PC screen (http://127.0.0.1:49730) with full mouse-touch control,
-while leaving the iPhone's own physical screen untouched (or even locked/off).
+CarAir v2.0.3 — Clean Automotive Head-Unit Display (VinFast VF8 16:9 Widescreen)
+Pure display-only CarPlay Head-Unit streamed directly from the USB-connected iPhone:
+- ZERO cluttered button bars around or on the screen.
+- Drag the slim center divider line left/right to resize split ratio smoothly (25% – 75%).
+- Double-click the center divider line to swap Left <-> Right panes.
+- Drag the Floating Waze Bubble anywhere on screen; double-click the bubble to switch Horizontal <-> Vertical.
+- Click icons on the CarPlay Home Grid or CarPlay Dock (◫ Split / ◉ Home / recent apps) directly on the screen.
 """
 import argparse
 import asyncio
@@ -66,72 +69,39 @@ HEADUNIT_HTML = """<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<title>CarAir v2.0 — Đầu Màn Hình CarPlay Giả Lập (Truyền Trực Tiếp Từ iPhone Qua USB)</title>
+<title>VinFast VF8 CarPlay — CarAir</title>
 <style>
-  :root {
-    --bg: #070b0f;
-    --bezel: #121820;
-    --accent: #1ec988;
-    --text: #eef6f2;
-    --muted: #8fa69d;
-  }
-  * { box-sizing: border-box; user-select: none; }
-  body {
+  * { box-sizing: border-box; user-select: none; -webkit-user-drag: none; }
+  html, body {
     margin: 0;
-    background: radial-gradient(circle at 50% 0%, #102a22 0%, var(--bg) 70%);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #06080b;
+    overflow: hidden;
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
-    padding: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
-  .console {
-    background: linear-gradient(180deg, #19212b 0%, #0e1319 100%);
-    border: 2px solid rgba(46, 224, 152, 0.32);
-    border-radius: 26px;
-    padding: 14px 18px 16px;
-    box-shadow: 0 24px 60px rgba(0,0,0,0.72);
-    max-width: 1060px;
-    width: 100%;
-  }
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 10px;
-    font-size: 12.5px;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .brand {
-    font-weight: 800;
-    font-size: 15px;
-    letter-spacing: -0.2px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .pill {
-    background: rgba(30, 201, 136, 0.16);
-    border: 1px solid rgba(30, 201, 136, 0.42);
-    color: #63f7be;
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 11.5px;
-    font-weight: 700;
-    font-family: ui-monospace, Consolas, monospace;
+  .bezel {
+    width: calc(100vw - 16px);
+    max-width: calc((100vh - 16px) * 16 / 9);
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: 18px;
+    padding: 6px;
+    border: 1.5px solid rgba(255, 255, 255, 0.13);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85);
+    position: relative;
   }
   .screen-wrap {
     position: relative;
     width: 100%;
-    aspect-ratio: 16 / 9;
-    background: #000;
-    border-radius: 16px;
+    height: 100%;
+    border-radius: 13px;
     overflow: hidden;
-    border: 1.5px solid rgba(255,255,255,0.14);
+    background: #000;
     cursor: pointer;
   }
   #carScreen {
@@ -139,84 +109,65 @@ HEADUNIT_HTML = """<!DOCTYPE html>
     height: 100%;
     display: block;
     object-fit: fill;
+    pointer-events: none;
   }
-  .controls {
-    margin-top: 12px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    justify-content: space-between;
+  #dragGuide {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 12px rgba(30, 201, 136, 0.85);
+    border-radius: 2px;
+    transform: translateX(-50%);
+    display: none;
+    pointer-events: none;
   }
-  .btn-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
-  }
-  button {
-    background: rgba(255,255,255,0.08);
-    color: var(--text);
-    border: 1px solid rgba(255,255,255,0.15);
-    border-radius: 10px;
-    padding: 8px 13px;
-    font-size: 12.5px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: transform 0.08s ease, background 0.15s ease;
-  }
-  button:hover { background: rgba(255,255,255,0.15); }
-  button:active { transform: scale(0.97); }
-  button.primary {
-    background: linear-gradient(135deg, #1ec988, #129668);
-    border-color: rgba(99, 247, 190, 0.45);
+  #ratioToast {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(10, 14, 18, 0.82);
     color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    display: none;
+    pointer-events: none;
   }
 </style>
 </head>
 <body>
-  <div class="console">
-    <div class="topbar">
-      <div class="brand">
-        <span>🚗 CarAir v2.0 — Đầu Màn Hình CarPlay Ô Tô (Truyền Từ iPhone Qua Cáp USB)</span>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <span class="pill" id="procPill">Đang kết nối iPhone...</span>
-        <span class="pill" id="fpsPill">-- FPS</span>
-      </div>
-    </div>
-
+  <div class="bezel">
     <div class="screen-wrap" id="stageWrap">
-      <img id="carScreen" alt="CarPlay Live Stream" draggable="false" />
-    </div>
-
-    <div class="controls">
-      <div class="btn-group">
-        <button class="primary" onclick="sendCmd('action=split')">◫ Chia đôi (YouTube + Waze)</button>
-        <button onclick="sendCmd('action=home')">◉ Màn chính CarPlay</button>
-        <button onclick="sendCmd('action=swap')">⇄ Đảo Trái ↔ Phải</button>
-        <button onclick="sendCmd('action=ratio&v=0.4')">40 : 60</button>
-        <button onclick="sendCmd('action=ratio&v=0.5')">50 : 50</button>
-        <button onclick="sendCmd('action=ratio&v=0.6')">60 : 40</button>
-        <button onclick="sendCmd('action=ratio&v=0.7')">70 : 30</button>
-        <button onclick="sendCmd('action=bubble_style')">🫧 Bong bóng Ngang ↔ Dọc</button>
-      </div>
-      <div class="btn-group" id="quickApps"></div>
+      <img id="carScreen" alt="" />
+      <div id="dragGuide"></div>
+      <div id="ratioToast"></div>
     </div>
   </div>
 
 <script>
-const STAGE_W = 640.0;
-const STAGE_H = 360.0;
+let stageW = 960.0;
+let stageH = 540.0;
+let dockW = 58.0;
+let curMode = 0;
+let curVisible = false;
+let curRatio = 0.5;
+
 const imgEl = document.getElementById('carScreen');
 const wrapEl = document.getElementById('stageWrap');
-const procPill = document.getElementById('procPill');
-const fpsPill = document.getElementById('fpsPill');
-const quickApps = document.getElementById('quickApps');
+const dragGuide = document.getElementById('dragGuide');
+const ratioToast = document.getElementById('ratioToast');
 
-let frameCount = 0;
-let lastFpsAt = performance.now();
 let inFlight = false;
 let clickTimer = null;
+let dragMode = null; // 'divider' | null
+let didDragMove = false;
+let lastRatioPushAt = 0;
 
 function pumpFrame() {
   if (inFlight) return;
@@ -225,18 +176,11 @@ function pumpFrame() {
   next.onload = () => {
     imgEl.src = next.src;
     inFlight = false;
-    frameCount++;
-    const now = performance.now();
-    if (now - lastFpsAt >= 1000) {
-      fpsPill.textContent = Math.round((frameCount * 1000) / (now - lastFpsAt)) + ' FPS • 1280×720 HD';
-      frameCount = 0;
-      lastFpsAt = now;
-    }
-    setTimeout(pumpFrame, 45);
+    setTimeout(pumpFrame, 42);
   };
   next.onerror = () => {
     inFlight = false;
-    setTimeout(pumpFrame, 400);
+    setTimeout(pumpFrame, 350);
   };
   next.src = '/api/frame.jpg?t=' + Date.now();
 }
@@ -245,51 +189,114 @@ async function pollStatus() {
   try {
     const r = await fetch('/api/status?t=' + Date.now());
     const s = await r.json();
-    const cpOk = s.carPlayAppPid > 0 ? ('CarPlay.app PID ' + s.carPlayAppPid) : 'CarPlay.app đang mở...';
-    procPill.textContent = cpOk + ' ↔ SpringBoard PID ' + s.springBoardPid + ' | Waze ' + s.wazeSpeed + '/' + (s.wazeLimit || '--') + ' km/h';
-    if (s.bridgedApps && quickApps.childElementCount === 0) {
-      s.bridgedApps.slice(0, 4).forEach(a => {
-        const b = document.createElement('button');
-        b.textContent = '▶ ' + a.name;
-        b.onclick = () => sendCmd('action=open&bid=' + encodeURIComponent(a.bid));
-        quickApps.appendChild(b);
-      });
+    if (s.stageW) stageW = s.stageW;
+    if (s.stageH) stageH = s.stageH;
+    if (s.dockW) dockW = s.dockW;
+    curVisible = !!s.overlayVisible;
+    curMode = s.mode || 0;
+    if (!dragMode && typeof s.splitRatio === 'number') {
+      curRatio = s.splitRatio;
     }
-  } catch (e) {
-    procPill.textContent = 'Chờ kết nối USB iPhone...';
-  }
+    document.title = `VinFast VF8 CarPlay — CarAir (${Math.round(curRatio * 100)} : ${100 - Math.round(curRatio * 100)})`;
+  } catch (e) {}
 }
 
 async function sendCmd(q) {
   try { await fetch('/api/cmd?' + q + '&t=' + Date.now()); } catch (e) {}
 }
 
-function eventToStageCoords(ev) {
+function toStage(ev) {
   const r = wrapEl.getBoundingClientRect();
-  const x = Math.max(0, Math.min(STAGE_W, ((ev.clientX - r.left) / r.width) * STAGE_W));
-  const y = Math.max(0, Math.min(STAGE_H, ((ev.clientY - r.top) / r.height) * STAGE_H));
-  return { x: x.toFixed(1), y: y.toFixed(1) };
+  const x = Math.max(0, Math.min(stageW, ((ev.clientX - r.left) / r.width) * stageW));
+  const y = Math.max(0, Math.min(stageH, ((ev.clientY - r.top) / r.height) * stageH));
+  return { x, y, normScreenX: (ev.clientX - r.left) / r.width };
 }
 
+function getDividerStageX() {
+  const contentW = stageW - dockW;
+  const availW = contentW - 6.0 - 10.0;
+  return 3.0 + availW * curRatio + 5.0;
+}
+
+wrapEl.addEventListener('pointerdown', (ev) => {
+  const pt = toStage(ev);
+  didDragMove = false;
+  if (curVisible && curMode === 2) {
+    const divX = getDividerStageX();
+    if (Math.abs(pt.x - divX) <= 18.0) {
+      dragMode = 'divider';
+      wrapEl.setPointerCapture(ev.pointerId);
+      ev.preventDefault();
+    }
+  }
+});
+
+wrapEl.addEventListener('pointermove', (ev) => {
+  const pt = toStage(ev);
+  if (!dragMode) {
+    if (curVisible && curMode === 2 && Math.abs(pt.x - getDividerStageX()) <= 16.0) {
+      wrapEl.style.cursor = 'ew-resize';
+    } else {
+      wrapEl.style.cursor = 'pointer';
+    }
+    return;
+  }
+  if (dragMode === 'divider') {
+    didDragMove = true;
+    const contentW = stageW - dockW;
+    let r = pt.x / contentW;
+    r = Math.max(0.25, Math.min(0.75, r));
+    curRatio = r;
+
+    const pctLeft = Math.round(r * 100);
+    dragGuide.style.display = 'block';
+    dragGuide.style.left = ((pt.x / stageW) * 100.0).toFixed(2) + '%';
+    ratioToast.style.display = 'block';
+    ratioToast.textContent = `${pctLeft}%  :  ${100 - pctLeft}%`;
+
+    const now = performance.now();
+    if (now - lastRatioPushAt > 90) {
+      lastRatioPushAt = now;
+      sendCmd('action=ratio&v=' + r.toFixed(3));
+    }
+  }
+});
+
+function finishDrag(ev) {
+  if (dragMode === 'divider') {
+    dragGuide.style.display = 'none';
+    ratioToast.style.display = 'none';
+    if (didDragMove) {
+      sendCmd('action=ratio&v=' + curRatio.toFixed(3));
+    }
+    dragMode = null;
+    try { wrapEl.releasePointerCapture(ev.pointerId); } catch (e) {}
+  }
+}
+
+wrapEl.addEventListener('pointerup', finishDrag);
+wrapEl.addEventListener('pointercancel', finishDrag);
+
 wrapEl.addEventListener('click', (ev) => {
-  const pt = eventToStageCoords(ev);
+  if (didDragMove) { didDragMove = false; return; }
+  const pt = toStage(ev);
   if (clickTimer) clearTimeout(clickTimer);
   clickTimer = setTimeout(() => {
     clickTimer = null;
-    sendCmd(`action=tap&x=${pt.x}&y=${pt.y}&dbl=0`);
-  }, 190);
+    sendCmd(`action=tap&x=${pt.x.toFixed(1)}&y=${pt.y.toFixed(1)}&dbl=0`);
+  }, 185);
 });
 
 wrapEl.addEventListener('dblclick', (ev) => {
   ev.preventDefault();
   if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-  const pt = eventToStageCoords(ev);
-  sendCmd(`action=tap&x=${pt.x}&y=${pt.y}&dbl=1`);
+  const pt = toStage(ev);
+  sendCmd(`action=tap&x=${pt.x.toFixed(1)}&y=${pt.y.toFixed(1)}&dbl=1`);
 });
 
 pumpFrame();
 pollStatus();
-setInterval(pollStatus, 1500);
+setInterval(pollStatus, 1200);
 </script>
 </body>
 </html>
@@ -306,13 +313,14 @@ class HeadUnitHTTPHandler(http.server.BaseHTTPRequestHandler):
             body = HEADUNIT_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
             return
 
         if parsed.path == "/api/frame.jpg":
-             remote = "/frame.jpg"
+            remote = "/frame.jpg"
         elif parsed.path == "/api/status":
             remote = "/status.json"
         elif parsed.path == "/api/cmd":
@@ -353,19 +361,19 @@ def launch_desktop_app_window(url: str):
     ]
     for exe in candidates:
         if os.path.exists(exe):
-            subprocess.Popen([exe, f"--app={url}", "--window-size=1080,700"])
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1180,685"])
             return
 
 
 def main():
-    ap = argparse.ArgumentParser(description="CarAir PC USB CarPlay Head-Unit Emulator")
+    ap = argparse.ArgumentParser(description="CarAir Clean VinFast VF8 CarPlay Head-Unit Emulator")
     ap.add_argument("--port", type=int, default=PC_LISTEN_PORT)
-    ap.add_argument("--open-window", action="store_true", help="Open standalone Head-Unit window on Windows desktop")
+    ap.add_argument("--open-window", action="store_true")
     args = ap.parse_args()
 
     url = f"http://127.0.0.1:{args.port}"
     srv = ThreadedHTTPServer(("127.0.0.1", args.port), HeadUnitHTTPHandler)
-    print(f"[CarAir Head-Unit] Listening on {url} (bridging USB iPhone port {IPHONE_HEADUNIT_PORT})")
+    print(f"[CarAir VF8 Head-Unit] Listening on {url} (USB port {IPHONE_HEADUNIT_PORT})")
     if args.open_window:
         launch_desktop_app_window(url)
     try:

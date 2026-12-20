@@ -14,9 +14,10 @@
 #include <unistd.h>
 
 static const uint16_t kCAHeadUnitTCPPort = 49731;
-static const CGFloat kCAHeadUnitStageW = 640.0;
-static const CGFloat kCAHeadUnitStageH = 360.0;
+static const CGFloat kCAHeadUnitStageW = 960.0;
+static const CGFloat kCAHeadUnitStageH = 540.0;
 static const CGFloat kCAHeadUnitDockW  = 58.0;
+#define kCAHeadUnitMetricsStr @"0.0,0.0,902.0,540.0|960.0,540.0|1|1|HEADUNIT_USB_SIM"
 
 @interface CAHeadUnitServer ()
 @property (nonatomic, strong) dispatch_queue_t serverQueue;
@@ -118,7 +119,7 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             if ([svc respondsToSelector:@selector(fetchIconStateForVehicleId:withCompletion:)]) {
                 [svc fetchIconStateForVehicleId:@"CarAirUSBHeadUnit" withCompletion:^(__unused id st, NSError *err) {
                     CALogInfo(@"CARPLAY", @"Woke com.apple.CarPlayApp.service via SBSApplicationCarPlayService (err=%@)", err);
-                    [self sendCommandViaCarPlayApp:@"HELLO|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
+                    [self sendCommandViaCarPlayApp:[@"HELLO|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 }];
             }
         }
@@ -161,8 +162,8 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 
     // Fallback if com.apple.CarPlayApp is asleep (no physical car plugged in and launchd hasn't woken it yet):
     // execute directly on CACarPlayManager so the USB PC Head-Unit NEVER drops a single click!
-    CGRect cf = CGRectMake(0, 0, 582, 360);
-    CGSize fs = CGSizeMake(640, 360);
+    CGRect cf = CGRectMake(0, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
+    CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([simSubcommand hasPrefix:@"HELLO"]) {
             [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf
@@ -294,37 +295,20 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
         UIRectFill(CGRectMake(0, 0, W, H));
 
         if (!overlayVis || ws.mode == CAWorkspaceModeHomeGrid) {
-            // Native CarPlay Home Screen with Bridged Apps from CarPlay.app
-            NSString *hdr = @"CarPlay • Ứng dụng từ iPhone (CarPlay.app ↔ SpringBoard)";
-            [hdr drawAtPoint:CGPointMake(18.0, 12.0) withAttributes:@{
-                NSFontAttributeName : [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold],
-                NSForegroundColorAttributeName : [UIColor colorWithRed:0.45 green:0.95 blue:0.75 alpha:0.95]
-            }];
-
-            // Quick Split-Screen Banner Button
-            CGRect splitBanner = CGRectMake(contentW - 188.0, 8.0, 174.0, 26.0);
-            UIBezierPath *sbp = [UIBezierPath bezierPathWithRoundedRect:splitBanner cornerRadius:13.0];
-            [[UIColor colorWithRed:0.10 green:0.58 blue:0.35 alpha:0.95] setFill];
-            [sbp fill];
-            [@"◫ Chia đôi YouTube + Waze" drawAtPoint:CGPointMake(splitBanner.origin.x + 11.0, splitBanner.origin.y + 6.0)
-                                        withAttributes:@{
-                NSFontAttributeName : [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold],
-                NSForegroundColorAttributeName : [UIColor whiteColor]
-            }];
-            [hitBoxes addObject:@{ @"type" : @"split", @"rect" : [NSValue valueWithCGRect:splitBanner] }];
-
+            // Clean OEM / VinFast VF8 CarPlay Home Grid (pure icons only, zero banner clutter!)
             NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
             NSUInteger cols = 5;
-            CGFloat cellW = (contentW - 28.0) / (CGFloat)cols;
-            CGFloat cellH = 138.0;
+            CGFloat padX = 28.0;
+            CGFloat cellW = (contentW - padX * 2.0) / (CGFloat)cols;
+            CGFloat cellH = floor((H - 44.0) * 0.5);
             for (NSUInteger i = 0; i < MIN(apps.count, (NSUInteger)10); i++) {
                 CAAppEntry *app = apps[i];
                 NSUInteger r = i / cols;
                 NSUInteger c = i % cols;
-                CGFloat cx = 14.0 + c * cellW + cellW * 0.5;
-                CGFloat cy = 48.0 + r * cellH;
-                CGRect iconRect = CGRectMake(cx - 31.0, cy + 8.0, 62.0, 62.0);
-                UIBezierPath *ip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:14.0];
+                CGFloat cx = padX + c * cellW + cellW * 0.5;
+                CGFloat cy = 28.0 + r * cellH;
+                CGRect iconRect = CGRectMake(cx - 38.0, cy + 16.0, 76.0, 76.0);
+                UIBezierPath *ip = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:17.0];
                 CGContextSaveGState(ctx);
                 [ip addClip];
                 if (app.icon) {
@@ -338,63 +322,47 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
                 NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
                 ps.alignment = NSTextAlignmentCenter;
                 ps.lineBreakMode = NSLineBreakByTruncatingTail;
-                [app.displayName drawInRect:CGRectMake(cx - cellW * 0.46, cy + 75.0, cellW * 0.92, 20.0)
+                [app.displayName drawInRect:CGRectMake(cx - cellW * 0.46, cy + 100.0, cellW * 0.92, 22.0)
                              withAttributes:@{
-                    NSFontAttributeName : [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold],
+                    NSFontAttributeName : [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold],
                     NSForegroundColorAttributeName : [UIColor whiteColor],
                     NSParagraphStyleAttributeName : ps
                 }];
                 [hitBoxes addObject:@{
                     @"type" : @"icon",
                     @"bid"  : app.bundleID ?: @"",
-                    @"rect" : [NSValue valueWithCGRect:CGRectInset(iconRect, -10, -10)]
+                    @"rect" : [NSValue valueWithCGRect:CGRectInset(iconRect, -12, -12)]
                 }];
             }
         } else if (ws.mode == CAWorkspaceModeSingleApp) {
-            CGRect singleRect = CGRectMake(4.0, 4.0, contentW - 8.0, H - 8.0);
+            CGRect singleRect = CGRectMake(3.0, 3.0, contentW - 6.0, H - 6.0);
             [self drawAppPaneInContext:ctx rect:singleRect bundleID:ws.activeSingleBundleID];
         } else {
-            // Split-Screen (YouTube + Waze Mod)
+            // Pure Split-Screen (YouTube + Waze Mod) with ONLY a sleek minimal center grab bar!
             CGFloat ratio = [CAPrefs shared].splitRatio;
-            if (ratio < 0.30 || ratio > 0.70) ratio = 0.50;
-            CGFloat divW = 14.0;
-            CGFloat availW = contentW - 8.0 - divW;
+            if (ratio < 0.25 || ratio > 0.75) ratio = 0.50;
+            CGFloat divW = 10.0;
+            CGFloat availW = contentW - 6.0 - divW;
             CGFloat leftW = floor(availW * ratio);
             CGFloat rightW = availW - leftW;
 
-            CGRect leftRect = CGRectMake(4.0, 4.0, leftW, H - 8.0);
-            CGRect divRect  = CGRectMake(CGRectGetMaxX(leftRect), 4.0, divW, H - 8.0);
-            CGRect rightRect = CGRectMake(CGRectGetMaxX(divRect), 4.0, rightW, H - 8.0);
+            CGRect leftRect = CGRectMake(3.0, 3.0, leftW, H - 6.0);
+            CGRect divRect  = CGRectMake(CGRectGetMaxX(leftRect), 3.0, divW, H - 6.0);
+            CGRect rightRect = CGRectMake(CGRectGetMaxX(divRect), 3.0, rightW, H - 6.0);
 
             [self drawAppPaneInContext:ctx rect:leftRect bundleID:ws.leftBundleID];
             [self drawAppPaneInContext:ctx rect:rightRect bundleID:ws.rightBundleID];
 
-            // Center Control Pill (Swap / Ratio / Home Grid)
-            CGRect pillRect = CGRectMake(CGRectGetMidX(divRect) - 15.0, H * 0.5 - 54.0, 30.0, 108.0);
-            UIBezierPath *pp = [UIBezierPath bezierPathWithRoundedRect:pillRect cornerRadius:15.0];
-            [[UIColor colorWithRed:0.10 green:0.12 blue:0.15 alpha:0.92] setFill];
-            [pp fill];
-            [[UIColor colorWithWhite:1.0 alpha:0.20] setStroke];
-            pp.lineWidth = 1.0;
-            [pp stroke];
+            // Slim minimal vertical grab handle bar in the center seam (4 x 48pt)
+            CGRect grabBar = CGRectMake(CGRectGetMidX(divRect) - 2.0, H * 0.5 - 24.0, 4.0, 48.0);
+            UIBezierPath *gp = [UIBezierPath bezierPathWithRoundedRect:grabBar cornerRadius:2.0];
+            [[UIColor colorWithWhite:1.0 alpha:0.46] setFill];
+            [gp fill];
 
-            NSMutableParagraphStyle *cps = [[NSMutableParagraphStyle alloc] init];
-            cps.alignment = NSTextAlignmentCenter;
-            NSDictionary *pAttr = @{
-                NSFontAttributeName : [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold],
-                NSForegroundColorAttributeName : [UIColor whiteColor],
-                NSParagraphStyleAttributeName : cps
-            };
-            CGRect swapR = CGRectMake(pillRect.origin.x, pillRect.origin.y + 4, 30, 32);
-            CGRect ratioR = CGRectMake(pillRect.origin.x, pillRect.origin.y + 38, 30, 32);
-            CGRect gridR = CGRectMake(pillRect.origin.x, pillRect.origin.y + 72, 30, 32);
-            [@"⇄" drawInRect:CGRectOffset(swapR, 0, 7) withAttributes:pAttr];
-            [[NSString stringWithFormat:@"%.0f", ratio * 100.0] drawInRect:CGRectOffset(ratioR, 0, 8) withAttributes:pAttr];
-            [@"⊞" drawInRect:CGRectOffset(gridR, 0, 7) withAttributes:pAttr];
-
-            [hitBoxes addObject:@{ @"type" : @"swap",  @"rect" : [NSValue valueWithCGRect:swapR] }];
-            [hitBoxes addObject:@{ @"type" : @"ratio", @"rect" : [NSValue valueWithCGRect:ratioR] }];
-            [hitBoxes addObject:@{ @"type" : @"home",  @"rect" : [NSValue valueWithCGRect:gridR] }];
+            [hitBoxes addObject:@{
+                @"type" : @"divider",
+                @"rect" : [NSValue valueWithCGRect:CGRectInset(divRect, -10.0, 0.0)]
+            }];
         }
 
         // Right-Hand CarPlay Status Bar / Dock (58pt)
@@ -571,11 +539,11 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                     [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormY"];
                     [[CAPrefs shared] updateValue:@(next) forKey:@"wazeBubbleStyle"];
                 } else {
-                    [self sendCommandViaCarPlayApp:@"TAP_SPLIT|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
+                    [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 }
                 return;
             } else if ([type isEqualToString:@"split"]) {
-                [self sendCommandViaCarPlayApp:@"TAP_SPLIT|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
+                [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 return;
             } else if ([type isEqualToString:@"home"]) {
                 [self sendCommandViaCarPlayApp:@"TAP_HOME"];
@@ -583,21 +551,15 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             } else if ([type isEqualToString:@"icon"]) {
                 NSString *bid = b[@"bid"];
                 if (bid.length) {
-                    [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM", bid]];
+                    [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|%@", bid, kCAHeadUnitMetricsStr]];
                 }
                 return;
-            } else if ([type isEqualToString:@"swap"]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [[CACarPlayManager shared].carWorkspace swapSplitPanes];
-                });
-                return;
-            } else if ([type isEqualToString:@"ratio"]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    CGFloat cur = [CAPrefs shared].splitRatio;
-                    CGFloat next = (cur < 0.45) ? 0.50 : ((cur < 0.55) ? 0.60 : ((cur < 0.65) ? 0.70 : 0.40));
-                    [[CAPrefs shared] updateValue:@(next) forKey:@"splitRatio"];
-                    [[CACarPlayManager shared].carWorkspace applySplitRatio:next animated:NO];
-                });
+            } else if ([type isEqualToString:@"divider"]) {
+                if (isDouble) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [[CACarPlayManager shared].carWorkspace swapSplitPanes];
+                    });
+                }
                 return;
             }
         }
@@ -656,18 +618,18 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             BOOL dbl = [params[@"dbl"] boolValue];
             [self handleTapAtPoint:CGPointMake(x, y) doubleTap:dbl];
         } else if ([act isEqualToString:@"split"]) {
-            [self sendCommandViaCarPlayApp:@"TAP_SPLIT|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM"];
+            [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
         } else if ([act isEqualToString:@"home"]) {
             [self sendCommandViaCarPlayApp:@"TAP_HOME"];
         } else if ([act isEqualToString:@"open"] && params[@"bid"].length) {
-            [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM", params[@"bid"]]];
+            [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|%@", params[@"bid"], kCAHeadUnitMetricsStr]];
         } else if ([act isEqualToString:@"swap"]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[CACarPlayManager shared].carWorkspace swapSplitPanes];
             });
         } else if ([act isEqualToString:@"ratio"] && params[@"v"].length) {
             double r = [params[@"v"] doubleValue];
-            if (r >= 0.30 && r <= 0.70) {
+            if (r >= 0.25 && r <= 0.75) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [[CAPrefs shared] updateValue:@(r) forKey:@"splitRatio"];
                     [[CACarPlayManager shared].carWorkspace applySplitRatio:r animated:NO];
@@ -713,6 +675,9 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             @"mode" : @(ws ? (NSInteger)ws.mode : 0),
             @"leftApp" : ws.leftBundleID ?: ([CAPrefs shared].leftBundleID ?: @""),
             @"rightApp" : ws.rightBundleID ?: ([CAPrefs shared].rightBundleID ?: @""),
+            @"stageW" : @(kCAHeadUnitStageW),
+            @"stageH" : @(kCAHeadUnitStageH),
+            @"dockW" : @(kCAHeadUnitDockW),
             @"splitRatio" : @([CAPrefs shared].splitRatio),
             @"wazeSpeed" : @(wz ? wz.speedKmh : 0),
             @"wazeLimit" : @(wz ? wz.speedLimitKmh : 0),

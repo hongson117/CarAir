@@ -80,64 +80,35 @@
 }
 
 - (void)handlePrefsChanged {
+    CGFloat newRatio = [CAPrefs shared].splitRatio;
+    BOOL ratioChanged = (fabs(newRatio - self.splitRatio) > 0.005);
+    self.splitRatio = newRatio;
     [self reloadHomeGridIcons];
     if (self.mode == CAWorkspaceModeSplitScreen || self.mode == CAWorkspaceModeSingleApp) {
-        [self.leftPane refreshSceneGeometryForce:YES];
-        [self.rightPane refreshSceneGeometryForce:YES];
+        if (ratioChanged) {
+            [self layoutWorkspaceAnimated:YES];
+        } else {
+            [self.leftPane refreshSceneGeometryForce:YES];
+            [self.rightPane refreshSceneGeometryForce:YES];
+        }
     }
 }
 
-#pragma mark - Home Grid (Full CarBridge App Launcher with 3D CarAir Logo)
+#pragma mark - Clean OEM Home Grid (Zero Clutter Banners)
 
 - (void)buildHomeGridUI {
     _homeGridContainer = [[UIView alloc] initWithFrame:self.view.bounds];
     _homeGridContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _homeGridContainer.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.10 alpha:1.0];
+    _homeGridContainer.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.09 alpha:1.0];
 
-    UIImageView *brandLogo = [[UIImageView alloc] init];
-    brandLogo.image = [[CAAppLauncher shared] carAirBrandIcon];
-    brandLogo.contentMode = UIViewContentModeScaleAspectFit;
-    brandLogo.layer.cornerRadius = 9.0;
-    brandLogo.clipsToBounds = YES;
-    brandLogo.translatesAutoresizingMaskIntoConstraints = NO;
-
-    UIButton *quickSplitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    quickSplitBtn.tag = 9001;
-    [quickSplitBtn setTitle:@"◫  Chia Đôi Nhanh: YouTube + Waze" forState:UIControlStateNormal];
-    [quickSplitBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    quickSplitBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    quickSplitBtn.backgroundColor = [UIColor colorWithRed:0.11 green:0.64 blue:0.36 alpha:0.95];
-    quickSplitBtn.layer.cornerRadius = 11.0;
-    quickSplitBtn.translatesAutoresizingMaskIntoConstraints = NO;
-    [quickSplitBtn addTarget:self action:@selector(handleQuickSplitTapped) forControlEvents:UIControlEventTouchUpInside];
-
-    _homeGridScroll = [[UIScrollView alloc] init];
-    _homeGridScroll.showsHorizontalScrollIndicator = YES;
-    _homeGridScroll.showsVerticalScrollIndicator = YES;
+    _homeGridScroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    _homeGridScroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _homeGridScroll.showsHorizontalScrollIndicator = NO;
+    _homeGridScroll.showsVerticalScrollIndicator = NO;
     _homeGridScroll.alwaysBounceVertical = YES;
-    _homeGridScroll.translatesAutoresizingMaskIntoConstraints = NO;
 
-    [_homeGridContainer addSubview:brandLogo];
-    [_homeGridContainer addSubview:quickSplitBtn];
     [_homeGridContainer addSubview:_homeGridScroll];
     [self.view addSubview:_homeGridContainer];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [brandLogo.topAnchor constraintEqualToAnchor:_homeGridContainer.topAnchor constant:12],
-        [brandLogo.leadingAnchor constraintEqualToAnchor:_homeGridContainer.leadingAnchor constant:16],
-        [brandLogo.widthAnchor constraintEqualToConstant:38],
-        [brandLogo.heightAnchor constraintEqualToConstant:38],
-
-        [quickSplitBtn.topAnchor constraintEqualToAnchor:_homeGridContainer.topAnchor constant:12],
-        [quickSplitBtn.leadingAnchor constraintEqualToAnchor:brandLogo.trailingAnchor constant:10],
-        [quickSplitBtn.trailingAnchor constraintEqualToAnchor:_homeGridContainer.trailingAnchor constant:-16],
-        [quickSplitBtn.heightAnchor constraintEqualToConstant:38],
-
-        [_homeGridScroll.topAnchor constraintEqualToAnchor:quickSplitBtn.bottomAnchor constant:10],
-        [_homeGridScroll.leadingAnchor constraintEqualToAnchor:_homeGridContainer.leadingAnchor],
-        [_homeGridScroll.trailingAnchor constraintEqualToAnchor:_homeGridContainer.trailingAnchor],
-        [_homeGridScroll.bottomAnchor constraintEqualToAnchor:_homeGridContainer.bottomAnchor]
-    ]];
 
     [self reloadHomeGridIcons];
 }
@@ -148,40 +119,33 @@
         [sub removeFromSuperview];
     }
 
-    NSString *leftName = [[CAAppLauncher shared] displayNameForBundleID:[CAPrefs shared].leftBundleID];
-    NSString *rightName = [[CAAppLauncher shared] displayNameForBundleID:[self preferredMapBundleID]];
-    UIButton *quickBtn = [self.homeGridContainer viewWithTag:9001];
-    if ([quickBtn isKindOfClass:[UIButton class]]) {
-        [quickBtn setTitle:[NSString stringWithFormat:@"◫  Chia Đôi Nhanh: %@ + %@", leftName, rightName]
-                  forState:UIControlStateNormal];
-    }
-
     NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
     CGFloat w = MAX(self.view.bounds.size.width, 520.0);
+    CGFloat h = MAX(self.view.bounds.size.height, 320.0);
     NSInteger cols = (w >= 640.0) ? 5 : 4;
-    CGFloat cellW = floor((w - 24.0) / cols);
-    CGFloat cellH = 92.0;
+    CGFloat cellW = floor((w - 28.0) / cols);
+    CGFloat cellH = MAX(110.0, floor((h - 24.0) * 0.48));
 
     for (NSUInteger i = 0; i < apps.count; i++) {
         CAAppEntry *entry = apps[i];
         NSInteger row = (NSInteger)(i / cols);
         NSInteger col = (NSInteger)(i % cols);
 
-        UIControl *tile = [[UIControl alloc] initWithFrame:CGRectMake(12.0 + col * cellW, 6.0 + row * cellH, cellW, cellH)];
+        UIControl *tile = [[UIControl alloc] initWithFrame:CGRectMake(14.0 + col * cellW, 14.0 + row * cellH, cellW, cellH)];
         tile.accessibilityIdentifier = entry.bundleID;
         [tile addTarget:self action:@selector(handleHomeAppTileTapped:) forControlEvents:UIControlEventTouchUpInside];
 
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - 54.0) * 0.5, 6.0, 54.0, 54.0)];
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - 60.0) * 0.5, 10.0, 60.0, 60.0)];
         iv.image = entry.icon;
-        iv.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
-        iv.layer.cornerRadius = 13.0;
+        iv.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
+        iv.layer.cornerRadius = 14.0;
         iv.clipsToBounds = YES;
         iv.userInteractionEnabled = NO;
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(4.0, 63.0, cellW - 8.0, 22.0)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(4.0, 75.0, cellW - 8.0, 20.0)];
         lbl.text = entry.displayName;
         lbl.textColor = [UIColor whiteColor];
-        lbl.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+        lbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
         lbl.textAlignment = NSTextAlignmentCenter;
         lbl.userInteractionEnabled = NO;
 
@@ -191,7 +155,7 @@
     }
 
     NSInteger totalRows = (NSInteger)((apps.count + cols - 1) / cols);
-    self.homeGridScroll.contentSize = CGSizeMake(w, MAX(totalRows * cellH + 20.0, 200.0));
+    self.homeGridScroll.contentSize = CGSizeMake(w, MAX(totalRows * cellH + 20.0, h));
 }
 
 - (void)handleQuickSplitTapped {
@@ -220,39 +184,25 @@
     _dividerTouchBar.backgroundColor = [UIColor clearColor];
     _dividerTouchBar.hidden = YES;
 
+    // Minimal OEM / VF8 / iPadOS vertical grab handle capsule (drag to resize, double-tap to swap Left <-> Right)
     _dividerLine = [[UIView alloc] initWithFrame:CGRectZero];
-    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
-    _dividerLine.layer.cornerRadius = 1.5;
+    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.42];
+    _dividerLine.layer.cornerRadius = 2.0;
     [_dividerTouchBar addSubview:_dividerLine];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDividerPan:)];
     [_dividerTouchBar addGestureRecognizer:pan];
 
-    // Floating compact control pill centered on divider
-    _controlPill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 38, 128)];
-    _controlPill.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.14 alpha:0.90];
-    _controlPill.layer.cornerRadius = 19.0;
-    _controlPill.layer.borderWidth = 1.0;
-    _controlPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    UITapGestureRecognizer *dblTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(swapSplitPanes)];
+    dblTap.numberOfTapsRequired = 2;
+    [_dividerTouchBar addGestureRecognizer:dblTap];
+
+    _controlPill = [[UIView alloc] initWithFrame:CGRectZero];
     _controlPill.hidden = YES;
-
-    _swapButton = [self makePillButtonWithTitle:@"⇄" action:@selector(swapSplitPanes)];
-    _ratioButton = [self makePillButtonWithTitle:@"50" action:@selector(cycleSplitRatio)];
-    _ratioButton.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightBold];
-    _pickerButton = [self makePillButtonWithTitle:@"⊞" action:@selector(presentInlineAppPickerMenu)];
-
-    _swapButton.frame = CGRectMake(3, 6, 32, 34);
-    _ratioButton.frame = CGRectMake(3, 47, 32, 34);
-    _pickerButton.frame = CGRectMake(3, 88, 32, 34);
-
-    [_controlPill addSubview:_swapButton];
-    [_controlPill addSubview:_ratioButton];
-    [_controlPill addSubview:_pickerButton];
 
     [self.view addSubview:_leftPane];
     [self.view addSubview:_rightPane];
     [self.view addSubview:_dividerTouchBar];
-    [self.view addSubview:_controlPill];
 }
 
 - (UIButton *)makePillButtonWithTitle:(NSString *)title action:(SEL)action {
@@ -291,14 +241,10 @@
 
             self.leftPane.frame = CGRectMake(pad, pad, leftW, h);
             CGFloat divX = pad + leftW;
-            self.dividerTouchBar.frame = CGRectMake(divX - 6.0, 0, gap + 12.0, b.size.height);
-            self.dividerLine.frame = CGRectMake((self.dividerTouchBar.bounds.size.width - 3.0) * 0.5,
-                                                (b.size.height - 54.0) * 0.5, 3.0, 54.0);
+            self.dividerTouchBar.frame = CGRectMake(divX - 8.0, 0, gap + 16.0, b.size.height);
+            self.dividerLine.frame = CGRectMake((self.dividerTouchBar.bounds.size.width - 4.0) * 0.5,
+                                                (b.size.height - 46.0) * 0.5, 4.0, 46.0);
             self.rightPane.frame = CGRectMake(divX + gap, pad, rightW, h);
-
-            self.controlPill.center = CGPointMake(divX + gap * 0.5, b.size.height * 0.5);
-            int pct = (int)round(self.splitRatio * 100.0);
-            [self.ratioButton setTitle:[NSString stringWithFormat:@"%d", pct] forState:UIControlStateNormal];
         }
     };
 
@@ -378,9 +324,8 @@
     self.leftPane.hidden = NO;
     self.rightPane.hidden = NO;
     self.dividerTouchBar.hidden = NO;
-    self.controlPill.hidden = NO;
+    self.controlPill.hidden = YES;
     [self.view bringSubviewToFront:self.dividerTouchBar];
-    [self.view bringSubviewToFront:self.controlPill];
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:lBid];
@@ -471,8 +416,8 @@
 }
 
 - (void)applySplitRatio:(CGFloat)ratio animated:(BOOL)animated {
-    if (ratio < 0.28) ratio = 0.28;
-    if (ratio > 0.72) ratio = 0.72;
+    if (ratio < 0.25) ratio = 0.25;
+    if (ratio > 0.75) ratio = 0.75;
     self.splitRatio = ratio;
     [[CAPrefs shared] updateValue:@(ratio) forKey:@"splitRatio"];
     [self layoutWorkspaceAnimated:animated];
@@ -484,14 +429,16 @@
     CGFloat totalW = MAX(self.view.bounds.size.width, 1.0);
     if (pan.state == UIGestureRecognizerStateBegan) {
         self.panStartRatio = self.splitRatio;
+        self.dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
     } else if (pan.state == UIGestureRecognizerStateChanged) {
         CGPoint delta = [pan translationInView:self.view];
         CGFloat candidate = self.panStartRatio + (delta.x / totalW);
-        if (candidate < 0.30) candidate = 0.30;
-        if (candidate > 0.70) candidate = 0.70;
+        if (candidate < 0.25) candidate = 0.25;
+        if (candidate > 0.75) candidate = 0.75;
         self.splitRatio = candidate;
         [self layoutWorkspaceAnimated:NO];
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        self.dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.42];
         [[CAPrefs shared] updateValue:@(self.splitRatio) forKey:@"splitRatio"];
         [self.leftPane refreshSceneGeometryForce:YES];
         [self.rightPane refreshSceneGeometryForce:YES];

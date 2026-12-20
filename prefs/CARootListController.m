@@ -30,6 +30,10 @@ extern char **environ;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    UITableView *tv = [self valueForKey:@"_table"];
+    if ([tv isKindOfClass:[UITableView class]]) {
+        tv.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    }
     [self setupBrandHeaderView];
 }
 
@@ -84,7 +88,7 @@ extern char **environ;
     [card addSubview:titleLbl];
 
     UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v2.0.0 • CarPlay";
+    badgeLbl.text = @"v2.0.3 • VF8 Clean";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
@@ -137,7 +141,48 @@ extern char **environ;
     NSString *key = [specifier propertyForKey:@"key"];
     if (key) {
         [[CAPrefs shared] updateValue:value forKey:key];
+        if ([key isEqualToString:@"splitRatio"]) {
+            notify_post("com.carair.split.ratio");
+            [self reloadSpecifiers];
+        }
     }
+}
+
+- (NSString *)readSplitPercentString:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    int pct = (int)lround([CAPrefs shared].splitRatio * 100.0);
+    return [NSString stringWithFormat:@"%d", pct];
+}
+
+- (void)setSplitPercentString:(id)value specifier:(__unused PSSpecifier *)specifier {
+    [self.view endEditing:YES];
+    NSString *raw = [value isKindOfClass:[NSString class]] ? value : [NSString stringWithFormat:@"%@", value ?: @""];
+    NSCharacterSet *nonDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789."] invertedSet];
+    NSString *cleaned = [[raw componentsSeparatedByCharactersInSet:nonDigits] componentsJoinedByString:@""];
+    if (!cleaned.length) return;
+
+    double pct = [cleaned doubleValue];
+    if (pct <= 1.0 && pct >= 0.25) {
+        pct *= 100.0; // Support both "55" and "0.55"
+    }
+    if (pct < 25.0) pct = 25.0;
+    if (pct > 75.0) pct = 75.0;
+
+    double ratio = pct / 100.0;
+    [[CAPrefs shared] updateValue:@(ratio) forKey:@"splitRatio"];
+    notify_post("com.carair.split.ratio");
+    [self reloadSpecifiers];
+}
+
+- (void)swapDefaultLeftRightApps {
+    [[CAPrefs shared] reload];
+    NSString *oldLeft = [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube";
+    NSString *oldRight = [CAPrefs shared].rightBundleID ?: @"com.waze.iphone";
+    [[CAPrefs shared] updateValue:oldRight forKey:@"leftBundleID"];
+    [[CAPrefs shared] updateValue:oldLeft forKey:@"rightBundleID"];
+    notify_post("com.carair.split.swap");
+    [self reloadSpecifiers];
+    [self setupBrandHeaderView];
 }
 
 - (NSString *)bridgedAppsCountString:(__unused PSSpecifier *)specifier {
