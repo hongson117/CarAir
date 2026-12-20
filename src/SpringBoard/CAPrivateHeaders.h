@@ -217,6 +217,11 @@
              originator:(id)originator
               requestID:(id)reqID
              completion:(void (^)(NSError *error))completion;
+- (void)terminateApplication:(NSString *)bundleID
+                   forReason:(NSInteger)reason
+                   andReport:(BOOL)report
+             withDescription:(NSString *)desc
+                  completion:(void (^)(void))completion;
 @end
 
 @interface SBApplicationInfo : NSObject

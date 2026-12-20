@@ -44,16 +44,21 @@
         _hostedRecords = [NSMutableDictionary dictionary];
         _iconCache = [[NSCache alloc] init];
         _iconCache.countLimit = 120;
-        Class wsCls = NSClassFromString(@"FBSceneWorkspace");
-        if (wsCls) {
-            if ([wsCls respondsToSelector:@selector(workspaceWithIdentifier:)]) {
+        // Use FBSceneManager's primary _workspace ("FBSceneManager") which has _supportsLegacy=YES
+        // so BOTH legacy AppDelegate.window apps (like YouTube) AND modern UIScene apps (like Google Maps) bind cleanly!
+        FBSceneManager *fbMgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
+        if (fbMgr) {
+            @try {
+                _carAirWorkspace = [fbMgr valueForKey:@"_workspace"];
+            } @catch (__unused NSException *e) {}
+        }
+        if (!_carAirWorkspace) {
+            Class wsCls = NSClassFromString(@"FBSceneWorkspace");
+            if (wsCls && [wsCls respondsToSelector:@selector(workspaceWithIdentifier:)]) {
                 _carAirWorkspace = [wsCls workspaceWithIdentifier:@"com.carair.workspace"];
             }
-            if (!_carAirWorkspace && [wsCls instancesRespondToSelector:@selector(initWithIdentifier:)]) {
-                _carAirWorkspace = [[wsCls alloc] initWithIdentifier:@"com.carair.workspace"];
-            }
         }
-        CALog(@"CAAppLauncher initialized FBSceneWorkspace: %@", _carAirWorkspace);
+        CALog(@"CAAppLauncher bound FBSceneWorkspace: %@", _carAirWorkspace);
     }
     return self;
 }
@@ -307,25 +312,6 @@
         RBSProcessIdentity *rbsID = (rbsCls && [rbsCls respondsToSelector:@selector(identityForEmbeddedApplicationIdentifier:)])
             ? [rbsCls identityForEmbeddedApplicationIdentifier:bundleID] : nil;
 
-        // Ensure the application process is spawned via RunningBoard even if device is locked
-        if (rbsID && ![self isProcessRunningForBundleID:bundleID]) {
-            Class ctxCls = NSClassFromString(@"RBSLaunchContext");
-            Class reqCls = NSClassFromString(@"RBSLaunchRequest");
-            if (ctxCls && reqCls && [ctxCls respondsToSelector:@selector(contextWithIdentity:)]) {
-                RBSLaunchContext *lctx = [ctxCls contextWithIdentity:rbsID];
-                if ([lctx respondsToSelector:@selector(setExplanation:)]) {
-                    lctx.explanation = @"CarAir Scene Host";
-                }
-                RBSLaunchRequest *lreq = [[reqCls alloc] initWithContext:lctx];
-                if ([lreq respondsToSelector:@selector(execute:error:)]) {
-                    id procHandle = nil;
-                    NSError *lerr = nil;
-                    BOOL launched = [lreq execute:&procHandle error:&lerr];
-                    CALog(@"RBSLaunchRequest(%@) -> ok=%d handle=%@ err=%@", bundleID, launched, procHandle, lerr);
-                }
-            }
-        }
-
         FBSSceneClientIdentity *clientID = nil;
         if (rbsID && [rbsID respondsToSelector:@selector(fbs_sceneClientIdentity)]) {
             clientID = [rbsID fbs_sceneClientIdentity];
@@ -341,6 +327,8 @@
         FBSSceneSpecification *spec = (specCls && [specCls respondsToSelector:@selector(specification)])
             ? [specCls specification] : [[specCls alloc] init];
 
+        // STEP A: Create, configure, and activate the FBScene FIRST in the _supportsLegacy=YES workspace
+        // so that legacy non-UIScene apps (e.g. YouTube) receive their initial scene during UIApplicationMain() handshake!
         FBScene *created = [self.carAirWorkspace createScene:^(id<FBSceneCreating> maker) {
             [maker setIdentifier:sceneID];
             [maker setClientIdentity:clientID];
@@ -368,8 +356,27 @@
             [created activateWithTransitionContext:nil];
         }
 
-        CALog(@"FBSceneWorkspace createScene(%@) -> scene=%@ active=%d spec=%@ clientID=%@",
-              bundleID, created.identifier, created.isActive, spec, clientID);
+        // STEP B: Spawn the application process via RunningBoard AFTER the scene is active and waiting
+        if (rbsID && ![self isProcessRunningForBundleID:bundleID]) {
+            Class ctxCls = NSClassFromString(@"RBSLaunchContext");
+            Class reqCls = NSClassFromString(@"RBSLaunchRequest");
+            if (ctxCls && reqCls && [ctxCls respondsToSelector:@selector(contextWithIdentity:)]) {
+                RBSLaunchContext *lctx = [ctxCls contextWithIdentity:rbsID];
+                if ([lctx respondsToSelector:@selector(setExplanation:)]) {
+                    lctx.explanation = @"CarAir Scene Host";
+                }
+                RBSLaunchRequest *lreq = [[reqCls alloc] initWithContext:lctx];
+                if ([lreq respondsToSelector:@selector(execute:error:)]) {
+                    id procHandle = nil;
+                    NSError *lerr = nil;
+                    BOOL launched = [lreq execute:&procHandle error:&lerr];
+                    CALog(@"RBSLaunchRequest(%@) -> ok=%d handle=%@ err=%@", bundleID, launched, procHandle, lerr);
+                }
+            }
+        }
+
+        CALog(@"FBSceneWorkspace createScene(%@) -> scene=%@ active=%d contentState=%ld",
+              bundleID, created.identifier, created.isActive, (long)created.contentState);
         return created;
     } @catch (NSException *e) {
         CALog(@"createDirectPhoneSceneForBundleID(%@) exception: %@", bundleID, e);
@@ -392,6 +399,17 @@
         if ([existing respondsToSelector:@selector(activateWithTransitionContext:)] && !existing.isActive) {
             @try { [existing activateWithTransitionContext:nil]; } @catch (__unused NSException *e) {}
         }
+        if (existing.clientProcess.pid <= 0 && ![self isProcessRunningForBundleID:bundleID]) {
+            Class rbsCls = NSClassFromString(@"RBSProcessIdentity");
+            RBSProcessIdentity *rbsID = (rbsCls && [rbsCls respondsToSelector:@selector(identityForEmbeddedApplicationIdentifier:)])
+                ? [rbsCls identityForEmbeddedApplicationIdentifier:bundleID] : nil;
+            if (rbsID) {
+                RBSLaunchContext *lctx = [NSClassFromString(@"RBSLaunchContext") contextWithIdentity:rbsID];
+                RBSLaunchRequest *lreq = [[NSClassFromString(@"RBSLaunchRequest") alloc] initWithContext:lctx];
+                id ph = nil; NSError *le = nil;
+                [lreq execute:&ph error:&le];
+            }
+        }
         [existing updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
             [s setForeground:YES];
             if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
@@ -400,18 +418,34 @@
         return;
     }
 
-    // 2. Direct FrontBoard + RunningBoard RBSProcessIdentity scene creation!
-    // Works even when iPhone is locked/screen off AND does not hijack the iPhone main screen workspace.
+    // 2. If the process is somehow running headless WITHOUT any FBScene (e.g. legacy app launched without scene),
+    // terminate the headless process cleanly first so its fresh UIApplicationMain() picks up our newly created FBScene!
+    if ([self isProcessRunningForBundleID:bundleID]) {
+        FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
+        if (sys && [sys respondsToSelector:@selector(terminateApplication:forReason:andReport:withDescription:completion:)]) {
+            CALog(@"Terminating scene-less running process %@ before creating legacy-compatible FBScene...", bundleID);
+            [sys terminateApplication:bundleID forReason:0 andReport:NO withDescription:@"CarAir rebind scene" completion:^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    FBScene *directScene = [self createDirectPhoneSceneForBundleID:bundleID];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        if (completion) completion(directScene, nil);
+                    });
+                });
+            }];
+            return;
+        }
+    }
+
+    // 3. Direct FrontBoard (_supportsLegacy=YES) scene creation + RunningBoard process launch
     FBScene *directScene = [self createDirectPhoneSceneForBundleID:bundleID];
     if (directScene) {
-        // Give RunningBoard 0.35s to spawn & handshake the client process
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (completion) completion(directScene, nil);
         });
         return;
     }
 
-    // 3. Fallback: launch via LSApplicationWorkspace if unlocked and poll
+    // 4. Fallback: launch via LSApplicationWorkspace if unlocked and poll
     CALog(@"Direct FBScene creation returned nil for %@, falling back to LSApplicationWorkspace", bundleID);
     [[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace] openApplicationWithBundleID:bundleID];
     [self pollForSceneOfBundleID:bundleID attempts:20 completion:completion];
