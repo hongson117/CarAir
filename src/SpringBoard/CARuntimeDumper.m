@@ -207,7 +207,17 @@ static void CADumpClassToBuffer(Class cls, NSMutableString *out, NSString *metho
             @"CARSessionStatus",
             @"CARSession",
             @"CARScreenInfo",
-            @"CRSAppHistoryController"
+            @"CRCarPlayAppPolicyEvaluator",
+            @"CRCarPlayAppPolicy",
+            @"CRCarPlayAppDeclaration",
+            @"CRCarPlayAppBlacklist",
+            @"CRSAppHistoryController",
+            @"CRSIconLayoutController",
+            @"CRSIconLayoutService",
+            @"CRSIconLayoutState",
+            @"CRSIconLayoutPage",
+            @"LSApplicationWorkspace",
+            @"LSApplicationProxy"
         ];
         for (NSString *cname in exactClasses) {
             Class c = NSClassFromString(cname);
@@ -235,7 +245,7 @@ static void CADumpClassToBuffer(Class cls, NSMutableString *out, NSString *metho
             if (!cn) continue;
             if ((cn[0] == 'D' && cn[1] == 'B' && cn[2] >= 'A' && cn[2] <= 'Z') ||
                 strstr(cn, "CarPlay") != NULL ||
-                (cn[0] == 'C' && cn[1] == 'R' && cn[2] == 'S')) {
+                (cn[0] == 'C' && cn[1] == 'R' && cn[2] >= 'A' && cn[2] <= 'Z')) {
                 [matchedNames addObject:@(cn)];
             }
         }
@@ -254,7 +264,8 @@ static void CADumpClassToBuffer(Class cls, NSMutableString *out, NSString *metho
         NSArray<NSString *> *keyDBPatterns = @[
             @"Dashboard", @"RootView", @"Workspace", @"StatusBar", @"Dock",
             @"Application", @"Icon", @"Scene", @"Environment", @"Session",
-            @"Window", @"Screen", @"Display", @"Home", @"AppHistory", @"Portal"
+            @"Window", @"Screen", @"Display", @"Home", @"AppHistory", @"Portal",
+            @"Policy", @"Declaration", @"Entity", @"Layout"
         ];
         for (NSString *cn in matchedNames) {
             BOOL isKey = NO;

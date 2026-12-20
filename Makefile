@@ -16,5 +16,5 @@ CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-SUBPROJECTS += prefs
+SUBPROJECTS += prefs tools
 include $(THEOS_MAKE_PATH)/aggregate.mk

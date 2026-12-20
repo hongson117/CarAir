@@ -1,0 +1,11 @@
+TARGET := iphone:clang:16.5:15.0
+ARCHS := arm64 arm64e
+
+include $(THEOS)/makefiles/common.mk
+
+TOOL_NAME = carairctl
+carairctl_FILES = carairctl.m
+carairctl_CFLAGS = -fobjc-arc
+carairctl_INSTALL_PATH = /usr/bin
+
+include $(THEOS_MAKE_PATH)/tool.mk

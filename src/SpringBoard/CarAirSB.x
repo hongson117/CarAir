@@ -13,6 +13,12 @@
           [CAPrefs shared].leftBundleID,
           [CAPrefs shared].rightBundleID);
     [CARuntimeDumper registerNotifications];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:CADumpFilePath()]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CALog(@"Auto-performing initial runtime dump on boot...");
+            [CARuntimeDumper performFullDump];
+        });
+    }
 }
 
 %end
