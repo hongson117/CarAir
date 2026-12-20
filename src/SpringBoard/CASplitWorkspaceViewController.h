@@ -29,6 +29,7 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 - (void)showHomeGrid;
 - (void)openSingleApp:(NSString *)bundleID;
 - (void)openSplitScreenWithLeft:(NSString *)leftBundleID right:(NSString *)rightBundleID;
+- (void)focusOrSplitWithWazeApp;
 - (void)toggleSplitScreen;
 - (void)swapSplitPanes;
 - (void)cycleSplitRatio;

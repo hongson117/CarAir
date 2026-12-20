@@ -110,10 +110,14 @@
         [items addObject:item];
     }
 
-    // Sort: User apps & currently enabled apps first, then alphabetical
+    // Sort: Bridged apps & non-Apple / User / TrollStore apps (like Waze Mod) first, then alphabetical
     [items sortUsingComparator:^NSComparisonResult(CAPrefsAppItem *a, CAPrefsAppItem *b) {
-        BOOL aUser = [a.type isEqualToString:@"User"];
-        BOOL bUser = [b.type isEqualToString:@"User"];
+        BOOL aBridged = [[CAPrefs shared] isAppBridged:a.bundleID];
+        BOOL bBridged = [[CAPrefs shared] isAppBridged:b.bundleID];
+        if (aBridged != bBridged) return aBridged ? NSOrderedAscending : NSOrderedDescending;
+
+        BOOL aUser = [a.type isEqualToString:@"User"] || ![a.bundleID hasPrefix:@"com.apple."];
+        BOOL bUser = [b.type isEqualToString:@"User"] || ![b.bundleID hasPrefix:@"com.apple."];
         if (aUser != bUser) return aUser ? NSOrderedAscending : NSOrderedDescending;
         return [a.name localizedCaseInsensitiveCompare:b.name];
     }];

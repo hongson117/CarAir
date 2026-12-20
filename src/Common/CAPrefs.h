@@ -13,11 +13,22 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, readonly) BOOL keepAliveWhenLocked;
 @property (nonatomic, readonly) BOOL forcePhoneModeForNavApps;
 @property (nonatomic, readonly) BOOL showDiagnosticHUD;
+@property (nonatomic, readonly) BOOL verboseLogging;
+
+// Waze Mod & Floating Bubble
+@property (nonatomic, readonly) BOOL wazeBubbleEnabled;
+@property (nonatomic, readonly) NSInteger wazeBubbleStyle; // 0 = Horizontal, 1 = Vertical (Dock)
+@property (nonatomic, readonly) CGFloat wazeBubbleScale;   // 0.85, 1.0, 1.15
+@property (nonatomic, readonly) BOOL wazeKeepAliveBackground;
+@property (nonatomic, readonly) CGFloat wazeBubbleNormX;   // -1 if default
+@property (nonatomic, readonly) CGFloat wazeBubbleNormY;   // -1 if default
+
 @property (nonatomic, readonly) CGFloat splitRatio;
 @property (nonatomic, readonly) CGFloat contentScale;
 @property (nonatomic, copy, readonly) NSString *leftBundleID;
 @property (nonatomic, copy, readonly) NSString *rightBundleID;
 @property (nonatomic, copy, readonly) NSArray<NSString *> *bridgedBundleIDs;
+@property (nonatomic, readonly) BOOL prefsFileReadableOnDisk;
 
 + (instancetype)shared;
 + (NSString *)prefsPath;
@@ -25,5 +36,6 @@ extern NSString * const kCAPrefsChangedNotification;
 - (BOOL)isAppBridged:(NSString *)bundleID;
 - (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged;
 - (void)updateValue:(id)value forKey:(NSString *)key;
+- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix verbose:(BOOL)verbose;
 
 @end

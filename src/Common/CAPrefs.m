@@ -12,11 +12,21 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) BOOL keepAliveWhenLocked;
 @property (nonatomic, readwrite) BOOL forcePhoneModeForNavApps;
 @property (nonatomic, readwrite) BOOL showDiagnosticHUD;
+@property (nonatomic, readwrite) BOOL verboseLogging;
+
+@property (nonatomic, readwrite) BOOL wazeBubbleEnabled;
+@property (nonatomic, readwrite) NSInteger wazeBubbleStyle;
+@property (nonatomic, readwrite) CGFloat wazeBubbleScale;
+@property (nonatomic, readwrite) BOOL wazeKeepAliveBackground;
+@property (nonatomic, readwrite) CGFloat wazeBubbleNormX;
+@property (nonatomic, readwrite) CGFloat wazeBubbleNormY;
+
 @property (nonatomic, readwrite) CGFloat splitRatio;
 @property (nonatomic, readwrite) CGFloat contentScale;
 @property (nonatomic, copy, readwrite) NSString *leftBundleID;
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *bridgedBundleIDs;
+@property (nonatomic, readwrite) BOOL prefsFileReadableOnDisk;
 @end
 
 @implementation CAPrefs
@@ -51,6 +61,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 + (NSArray<NSString *> *)defaultStarterBundleIDs {
     return @[
         @"com.google.ios.youtube",
+        @"com.waze.iphone",
         @"com.google.Maps",
         @"com.apple.mobilesafari",
         @"com.facebook.Facebook",
@@ -64,7 +75,36 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 }
 
 - (void)reload {
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:[CAPrefs prefsPath]] ?: @{};
+    NSString *path = [CAPrefs prefsPath];
+    NSDictionary *loaded = [NSDictionary dictionaryWithContentsOfFile:path];
+    self.prefsFileReadableOnDisk = (loaded != nil);
+    NSDictionary *dict = loaded ?: @{};
+
+    // One-time v1.1.0 migration in SpringBoard/Preferences: ensure Waze Mod (com.waze.iphone) is bridged & set as default right map app
+    NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
+    BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
+    if (canMigrate && ![dict[@"migratedWazeV110"] boolValue]) {
+        NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
+        mut[@"migratedWazeV110"] = @YES;
+        if (![mut[@"rightBundleID"] isKindOfClass:[NSString class]] ||
+            [mut[@"rightBundleID"] isEqualToString:@"com.google.Maps"] ||
+            [(NSString *)mut[@"rightBundleID"] length] == 0) {
+            mut[@"rightBundleID"] = @"com.waze.iphone";
+        }
+        NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
+        if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
+            [mset addObjectsFromArray:mut[@"bridgedBundleIDs"]];
+        } else {
+            [mset addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
+        }
+        [mset addObject:@"com.waze.iphone"];
+        [mset addObject:@"com.google.ios.youtube"];
+        mut[@"bridgedBundleIDs"] = mset.array;
+        if ([mut writeToFile:path atomically:YES]) {
+            dict = mut;
+            self.prefsFileReadableOnDisk = YES;
+        }
+    }
 
     NSNumber *en = dict[@"enabled"];
     self.enabled = (en != nil) ? en.boolValue : YES;
@@ -87,6 +127,28 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *hud = dict[@"showDiagnosticHUD"];
     self.showDiagnosticHUD = (hud != nil) ? hud.boolValue : NO;
 
+    NSNumber *verb = dict[@"verboseLogging"];
+    self.verboseLogging = (verb != nil) ? verb.boolValue : YES;
+
+    NSNumber *wbEn = dict[@"wazeBubbleEnabled"];
+    self.wazeBubbleEnabled = (wbEn != nil) ? wbEn.boolValue : YES;
+
+    NSNumber *wbStyle = dict[@"wazeBubbleStyle"];
+    self.wazeBubbleStyle = (wbStyle != nil) ? wbStyle.integerValue : 0;
+
+    NSNumber *wbScale = dict[@"wazeBubbleScale"];
+    CGFloat bsc = (wbScale != nil) ? (CGFloat)wbScale.doubleValue : 1.0;
+    if (bsc < 0.70 || bsc > 1.35) bsc = 1.0;
+    self.wazeBubbleScale = bsc;
+
+    NSNumber *wbKeep = dict[@"wazeKeepAliveBackground"];
+    self.wazeKeepAliveBackground = (wbKeep != nil) ? wbKeep.boolValue : YES;
+
+    NSNumber *nx = dict[@"wazeBubbleNormX"];
+    self.wazeBubbleNormX = (nx != nil) ? (CGFloat)nx.doubleValue : -1.0;
+    NSNumber *ny = dict[@"wazeBubbleNormY"];
+    self.wazeBubbleNormY = (ny != nil) ? (CGFloat)ny.doubleValue : -1.0;
+
     NSNumber *ratio = dict[@"splitRatio"];
     CGFloat r = (ratio != nil) ? (CGFloat)ratio.doubleValue : 0.50;
     if (r < 0.28 || r > 0.72) r = 0.50;
@@ -103,7 +165,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 
     NSString *right = dict[@"rightBundleID"];
     self.rightBundleID = ([right isKindOfClass:[NSString class]] && right.length > 0)
-        ? right : @"com.google.Maps";
+        ? right : @"com.waze.iphone";
 
     NSArray *savedApps = dict[@"bridgedBundleIDs"];
     NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSet];
@@ -119,6 +181,12 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     if (self.leftBundleID.length) [set addObject:self.leftBundleID];
     if (self.rightBundleID.length) [set addObject:self.rightBundleID];
     self.bridgedBundleIDs = set.array;
+}
+
+- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix verbose:(BOOL)verbose {
+    self.enabled = enabled;
+    self.audioMixEnabled = audioMix;
+    self.verboseLogging = verbose;
 }
 
 - (BOOL)isAppBridged:(NSString *)bundleID {

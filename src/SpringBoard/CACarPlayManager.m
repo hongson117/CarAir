@@ -1,4 +1,8 @@
 #import "CACarPlayManager.h"
+#import "CAAppLauncher.h"
+#import "CAIPCBridge.h"
+#import "CAWazeBubbleView.h"
+#import "CADeskSimulatorManager.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
 
@@ -10,6 +14,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
 @property (nonatomic, assign, readwrite, getter=isOverlayVisible) BOOL overlayVisible;
 @property (nonatomic, weak) UIButton *activeDockSplitButton;
 @property (nonatomic, strong) UILabel *hudLabel;
+@property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
 @end
 
 @implementation CACarPlayManager
@@ -35,14 +40,17 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     UIEdgeInsets sbInsets = [dashboard respondsToSelector:@selector(statusBarInsets)]
         ? [dashboard statusBarInsets] : UIEdgeInsetsZero;
 
-    CALog(@"[CarPlay] Dashboard connected: rootVC=%@ screenBounds=%@ scale=%.2f statusBarInsets=%@ dispCfg=%@",
-          rootVC,
-          carScreen ? NSStringFromCGRect(carScreen.bounds) : @"nil",
-          carScreen ? carScreen.scale : 0.0,
-          NSStringFromUIEdgeInsets(sbInsets),
-          dispCfg);
+    CALogInfo(@"CARPLAY", @"Dashboard connected: rootVC=%@ screenBounds=%@ scale=%.2f statusBarInsets=%@ dispCfg=%@",
+              rootVC,
+              carScreen ? NSStringFromCGRect(carScreen.bounds) : @"nil",
+              carScreen ? carScreen.scale : 0.0,
+              NSStringFromUIEdgeInsets(sbInsets),
+              dispCfg);
 
-    if (!rootVC || !rootVC.view) return;
+    if (!rootVC || !rootVC.view) {
+        CALogWarn(@"CARPLAY", @"attachToDashboard called before rootVC.view was ready — will retry on layout.");
+        return;
+    }
 
     if (!self.carWorkspace) {
         CASplitWorkspaceViewController *ws = [[CASplitWorkspaceViewController alloc] init];
@@ -61,11 +69,38 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         [self.carWorkspace didMoveToParentViewController:rootVC];
     }
 
+    // Mount Floating Waze Bubble directly on DBDashboardRootViewController.view so it floats over Home, Single App, AND Split-Screen!
+    if (!self.carWazeBubble) {
+        CAWazeBubbleView *bubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 134, 50)];
+        __weak typeof(self) weakSelf = self;
+        bubble.onSingleTap = ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.carWorkspace) return;
+            if (!strongSelf.isOverlayVisible) {
+                strongSelf.overlayVisible = YES;
+                strongSelf.carWorkspace.view.hidden = NO;
+                [strongSelf layoutCarWorkspaceForDashboard:strongSelf.activeDashboard];
+            }
+            [strongSelf.carWorkspace focusOrSplitWithWazeApp];
+            [strongSelf updateDockButtonAppearance];
+        };
+        self.carWazeBubble = bubble;
+    }
+    if (self.carWazeBubble.superview != rootVC.view) {
+        [self.carWazeBubble removeFromSuperview];
+        [rootVC.view addSubview:self.carWazeBubble];
+    }
+
     self.carWorkspace.view.hidden = !self.overlayVisible;
     [self layoutCarWorkspaceForDashboard:dashboard];
 
     if ([dashboard respondsToSelector:@selector(statusBarViewController)] && [dashboard statusBarViewController]) {
         [self attachDockSplitButtonToStatusBarVC:[dashboard statusBarViewController]];
+    }
+
+    [[CAIPCBridge shared] setGPSFallbackActive:YES];
+    if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
     }
 }
 
@@ -77,7 +112,6 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     UIEdgeInsets insets = [dash respondsToSelector:@selector(statusBarInsets)]
         ? [dash statusBarInsets] : UIEdgeInsetsZero;
 
-    // Fallback: if statusBarInsets reports zero while statusBarViewController has a visible strip, compute inset safely
     if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
         [dash respondsToSelector:@selector(statusBarViewController)]) {
         DBRootStatusBarViewController *sbVC = [dash statusBarViewController];
@@ -105,6 +139,12 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         [self.carWorkspace.view.superview bringSubviewToFront:self.carWorkspace.view];
     }
 
+    if (self.carWazeBubble && self.carWazeBubble.superview) {
+        self.carWazeBubble.dockOnRightEdge = (insets.right >= insets.left);
+        [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
+        [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
+    }
+
     [self updateCarDiagnosticHUDInBounds:contentFrame];
 }
 
@@ -126,7 +166,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         self.hudLabel = lbl;
     }
     self.hudLabel.hidden = NO;
-    self.hudLabel.text = [NSString stringWithFormat:@" CarAir %.0fx%.0f | Scale %.0f%% ",
+    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v1.1 %.0fx%.0f | Scale %.0f%% ",
                           bounds.size.width, bounds.size.height, [CAPrefs shared].contentScale * 100.0];
     [self.carWorkspace.view bringSubviewToFront:self.hudLabel];
 }
@@ -148,8 +188,8 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         [btn addTarget:self action:@selector(handleCarDockSplitButtonTapped) forControlEvents:UIControlEventTouchUpInside];
         [statusBarVC.view addSubview:btn];
         existing = btn;
-        CALog(@"[CarPlay] Injected Split-Screen button into DBRootStatusBarViewController (%@)",
-              NSStringFromCGRect(statusBarVC.view.bounds));
+        CALogInfo(@"CARPLAY", @"Injected Split-Screen button into DBRootStatusBarViewController (%@)",
+                  NSStringFromCGRect(statusBarVC.view.bounds));
     }
     self.activeDockSplitButton = existing;
     [self layoutDockSplitButtonInStatusBarVC:statusBarVC];
@@ -206,11 +246,11 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     [self layoutCarWorkspaceForDashboard:self.activeDashboard];
 
     if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
-        // Replace left pane or swap if already present
         [self.carWorkspace openSplitScreenWithLeft:bundleID right:self.carWorkspace.rightBundleID];
     } else {
         [self.carWorkspace openSingleApp:bundleID];
     }
+    if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
 }
 
@@ -235,6 +275,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     } else {
         [self.carWorkspace toggleSplitScreen];
     }
+    if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
 }
 
@@ -242,8 +283,9 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     if (!self.overlayVisible) return;
     self.overlayVisible = NO;
     self.carWorkspace.view.hidden = YES;
+    if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
-    CALog(@"[CarPlay] Minimized CarAir overlay to native CarPlay Home.");
+    CALogInfo(@"CARPLAY", @"Minimized CarAir overlay to native CarPlay Home (Waze Floating Bubble stays visible).");
 }
 
 - (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
@@ -262,8 +304,16 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     if (dashboard && self.activeDashboard && dashboard != self.activeDashboard) {
         return;
     }
-    CALog(@"[CarPlay] Detaching CarAir from disconnected CarPlay session and restoring scenes.");
+    CALogInfo(@"CARPLAY", @"Detaching CarAir from disconnected CarPlay session and restoring scenes.");
     self.overlayVisible = NO;
+    if (![CADeskSimulatorManager shared].isPresentingSimulator) {
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.waze.iphone"];
+        [[CAIPCBridge shared] setGPSFallbackActive:NO];
+    }
+    if (self.carWazeBubble) {
+        [self.carWazeBubble removeFromSuperview];
+        self.carWazeBubble = nil;
+    }
     if (self.carWorkspace) {
         [self.carWorkspace teardownAllHostedScenesAndRestore:YES];
         [self.carWorkspace willMoveToParentViewController:nil];

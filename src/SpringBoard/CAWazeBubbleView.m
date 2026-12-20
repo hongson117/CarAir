@@ -1,0 +1,431 @@
+#import "CAWazeBubbleView.h"
+#import <QuartzCore/QuartzCore.h>
+#import "CAPrefs.h"
+#import "CALogger.h"
+
+@interface CAWazeBubbleView ()
+@property (nonatomic, strong) UIVisualEffectView *blurCard;
+@property (nonatomic, strong) UIView *tintOverlay;
+
+// Traffic Speed-Limit Sign (Red Ring + White Disk + Black Bold Number)
+@property (nonatomic, strong) UIView *limitSignOuter;
+@property (nonatomic, strong) UIView *limitSignInner;
+@property (nonatomic, strong) UILabel *limitLabel;
+
+// Live Speed Readout
+@property (nonatomic, strong) UILabel *speedValueLabel;
+@property (nonatomic, strong) UILabel *speedUnitLabel;
+@property (nonatomic, strong) UIView *liveDot;
+
+// Navigation Turn / Camera Alert Section
+@property (nonatomic, strong) UIView *navDivider;
+@property (nonatomic, strong) UILabel *navSymbolLabel;
+@property (nonatomic, strong) UILabel *navDetailLabel;
+@property (nonatomic, strong) UILabel *navSubLabel;
+
+@property (nonatomic, strong) CAWazeTelemetryState *currentState;
+@property (nonatomic, assign) BOOL isOverspeed;
+@end
+
+@implementation CAWazeBubbleView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _dockOnRightEdge = YES;
+        self.backgroundColor = [UIColor clearColor];
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.42;
+        self.layer.shadowRadius = 10.0;
+        self.layer.shadowOffset = CGSizeMake(0, 4);
+
+        [self buildSubviews];
+        [self setupGestures];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleTelemetryNotification:)
+                                                     name:kCAWazeTelemetryDidUpdateNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handlePrefsNotification)
+                                                     name:kCAPrefsChangedNotification
+                                                   object:nil];
+
+        [self applyTelemetry:[CAIPCBridge shared].latestTelemetry];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)buildSubviews {
+    UIBlurEffect *effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
+    if (@available(iOS 13.0, *)) {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+    }
+    _blurCard = [[UIVisualEffectView alloc] initWithEffect:effect];
+    _blurCard.frame = self.bounds;
+    _blurCard.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _blurCard.layer.cornerRadius = 24.0;
+    if (@available(iOS 13.0, *)) {
+        _blurCard.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    _blurCard.clipsToBounds = YES;
+    _blurCard.layer.borderWidth = 1.4;
+    _blurCard.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.62 alpha:0.55].CGColor;
+    [self addSubview:_blurCard];
+
+    _tintOverlay = [[UIView alloc] initWithFrame:self.bounds];
+    _tintOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _tintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.11 alpha:0.55];
+    [_blurCard.contentView addSubview:_tintOverlay];
+
+    // Authentic Vietnam / European Red-Ring Speed Limit Sign
+    _limitSignOuter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 38, 38)];
+    _limitSignOuter.backgroundColor = [UIColor colorWithRed:0.91 green:0.14 blue:0.13 alpha:1.0];
+    _limitSignOuter.layer.cornerRadius = 19.0;
+    _limitSignOuter.layer.shadowColor = [UIColor blackColor].CGColor;
+    _limitSignOuter.layer.shadowOpacity = 0.25;
+    _limitSignOuter.layer.shadowRadius = 2.0;
+    _limitSignOuter.layer.shadowOffset = CGSizeMake(0, 1);
+
+    _limitSignInner = [[UIView alloc] initWithFrame:CGRectMake(4.2, 4.2, 29.6, 29.6)];
+    _limitSignInner.backgroundColor = [UIColor whiteColor];
+    _limitSignInner.layer.cornerRadius = 14.8;
+    [_limitSignOuter addSubview:_limitSignInner];
+
+    _limitLabel = [[UILabel alloc] initWithFrame:_limitSignInner.bounds];
+    _limitLabel.textColor = [UIColor colorWithWhite:0.06 alpha:1.0];
+    _limitLabel.font = [UIFont monospacedDigitSystemFontOfSize:14.5 weight:UIFontWeightBlack];
+    _limitLabel.textAlignment = NSTextAlignmentCenter;
+    _limitLabel.adjustsFontSizeToFitWidth = YES;
+    _limitLabel.minimumScaleFactor = 0.7;
+    _limitLabel.text = @"--";
+    [_limitSignInner addSubview:_limitLabel];
+    [_blurCard.contentView addSubview:_limitSignOuter];
+
+    // Speed Digits + Unit + Live Indicator Dot
+    _speedValueLabel = [[UILabel alloc] init];
+    _speedValueLabel.textColor = [UIColor whiteColor];
+    _speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:24.0 weight:UIFontWeightHeavy];
+    _speedValueLabel.textAlignment = NSTextAlignmentCenter;
+    _speedValueLabel.text = @"0";
+    [_blurCard.contentView addSubview:_speedValueLabel];
+
+    _speedUnitLabel = [[UILabel alloc] init];
+    _speedUnitLabel.textColor = [UIColor colorWithRed:0.45 green:0.95 blue:0.75 alpha:0.95];
+    _speedUnitLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
+    _speedUnitLabel.textAlignment = NSTextAlignmentCenter;
+    _speedUnitLabel.text = @"km/h • WAZE";
+    [_blurCard.contentView addSubview:_speedUnitLabel];
+
+    _liveDot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)];
+    _liveDot.backgroundColor = [UIColor colorWithRed:0.20 green:0.95 blue:0.55 alpha:1.0];
+    _liveDot.layer.cornerRadius = 3.0;
+    [_blurCard.contentView addSubview:_liveDot];
+
+    // Navigation / Camera Alert Section
+    _navDivider = [[UIView alloc] init];
+    _navDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    [_blurCard.contentView addSubview:_navDivider];
+
+    _navSymbolLabel = [[UILabel alloc] init];
+    _navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.92 blue:1.0 alpha:1.0];
+    _navSymbolLabel.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBlack];
+    _navSymbolLabel.textAlignment = NSTextAlignmentCenter;
+    [_blurCard.contentView addSubview:_navSymbolLabel];
+
+    _navDetailLabel = [[UILabel alloc] init];
+    _navDetailLabel.textColor = [UIColor whiteColor];
+    _navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBold];
+    [_blurCard.contentView addSubview:_navDetailLabel];
+
+    _navSubLabel = [[UILabel alloc] init];
+    _navSubLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    _navSubLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
+    _navSubLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_blurCard.contentView addSubview:_navSubLabel];
+}
+
+- (void)setupGestures {
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    [self addGestureRecognizer:pan];
+
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDoubleTap)];
+    doubleTap.numberOfTapsRequired = 2;
+    [self addGestureRecognizer:doubleTap];
+
+    UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleSingleTap)];
+    singleTap.numberOfTapsRequired = 1;
+    [singleTap requireGestureRecognizerToFail:doubleTap];
+    [self addGestureRecognizer:singleTap];
+}
+
+- (void)handleTelemetryNotification:(NSNotification *)note {
+    CAWazeTelemetryState *st = note.userInfo[@"state"] ?: [CAIPCBridge shared].latestTelemetry;
+    [self applyTelemetry:st];
+}
+
+- (void)handlePrefsNotification {
+    [self refreshAppearanceAndPositionInSuperviewAnimated:YES];
+}
+
++ (NSString *)formatDistanceMeters:(NSInteger)meters {
+    if (meters < 0) return @"";
+    if (meters >= 1000) {
+        return [NSString stringWithFormat:@"%.1f km", meters / 1000.0];
+    }
+    NSInteger rounded = (meters >= 100) ? ((meters / 10) * 10) : meters;
+    return [NSString stringWithFormat:@"%ld m", (long)rounded];
+}
+
+- (BOOL)hasActiveNavOrAlertSection {
+    if (!self.currentState) return NO;
+    if (self.currentState.alertTitle.length > 0) return YES;
+    if (self.currentState.isNavigating && (self.currentState.turnSymbol.length > 0 || self.currentState.turnDistanceM >= 0)) return YES;
+    if (self.currentState.streetName.length > 0) return YES;
+    return NO;
+}
+
+- (CGSize)preferredUnscaledSize {
+    BOOL vertical = ([CAPrefs shared].wazeBubbleStyle == 1);
+    BOOL hasExtra = [self hasActiveNavOrAlertSection];
+    if (vertical) {
+        return CGSizeMake(56.0, hasExtra ? 138.0 : 106.0);
+    } else {
+        return CGSizeMake(hasExtra ? 228.0 : 134.0, 50.0);
+    }
+}
+
+- (void)applyTelemetry:(CAWazeTelemetryState *)state {
+    BOOL prevExtra = [self hasActiveNavOrAlertSection];
+    self.currentState = state ?: [[CAWazeTelemetryState alloc] init];
+
+    NSInteger spd = MAX(0, self.currentState.speedKmh);
+    NSInteger lim = self.currentState.speedLimitKmh;
+    BOOL over = (lim > 0 && spd > lim);
+    self.isOverspeed = over;
+
+    self.speedValueLabel.text = [NSString stringWithFormat:@"%ld", (long)spd];
+    if (lim > 0) {
+        self.limitLabel.text = [NSString stringWithFormat:@"%ld", (long)lim];
+        self.limitSignOuter.alpha = 1.0;
+    } else {
+        self.limitLabel.text = @"--";
+        self.limitSignOuter.alpha = 0.82;
+    }
+
+    if (over) {
+        self.speedValueLabel.textColor = [UIColor colorWithRed:1.0 green:0.34 blue:0.34 alpha:1.0];
+        self.blurCard.layer.borderColor = [UIColor colorWithRed:1.0 green:0.24 blue:0.22 alpha:0.95].CGColor;
+        self.blurCard.layer.borderWidth = 2.0;
+        self.tintOverlay.backgroundColor = [UIColor colorWithRed:0.36 green:0.04 blue:0.05 alpha:0.62];
+    } else {
+        self.speedValueLabel.textColor = [UIColor whiteColor];
+        self.blurCard.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.62 alpha:0.55].CGColor;
+        self.blurCard.layer.borderWidth = 1.4;
+        self.tintOverlay.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.11 alpha:0.55];
+    }
+
+    BOOL isLive = ([self.currentState.sourceTag hasPrefix:@"waze"] ||
+                   [self.currentState.sourceTag isEqualToString:@"hlp"] ||
+                   [self.currentState.sourceTag isEqualToString:@"demo"]);
+    self.liveDot.backgroundColor = isLive
+        ? [UIColor colorWithRed:0.20 green:0.96 blue:0.55 alpha:1.0]
+        : [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:0.85];
+
+    // Populate Alert (higher priority) or Turn Navigation
+    if (self.currentState.alertTitle.length > 0) {
+        if ([self.currentState.alertIconType isEqualToString:@"camera"]) {
+            self.navSymbolLabel.text = @"◉";
+            self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.35 alpha:1.0];
+        } else if ([self.currentState.alertIconType isEqualToString:@"police"]) {
+            self.navSymbolLabel.text = @"★";
+            self.navSymbolLabel.textColor = [UIColor colorWithRed:0.38 green:0.72 blue:1.0 alpha:1.0];
+        } else {
+            self.navSymbolLabel.text = @"▲";
+            self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.25 alpha:1.0];
+        }
+        NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.alertDistanceM];
+        self.navDetailLabel.text = distTxt.length ? distTxt : @"Chú ý";
+        self.navSubLabel.text = self.currentState.alertTitle;
+    } else if (self.currentState.isNavigating || self.currentState.turnSymbol.length > 0) {
+        self.navSymbolLabel.text = self.currentState.turnSymbol.length ? self.currentState.turnSymbol : @"↑";
+        self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.82 alpha:1.0];
+        NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.turnDistanceM];
+        self.navDetailLabel.text = distTxt.length ? distTxt : @"Đang dẫn";
+        self.navSubLabel.text = self.currentState.streetName.length ? self.currentState.streetName : @"Waze Mod";
+    } else if (self.currentState.streetName.length > 0) {
+        self.navSymbolLabel.text = @"➤";
+        self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.75 alpha:1.0];
+        self.navDetailLabel.text = @"Waze";
+        self.navSubLabel.text = self.currentState.streetName;
+    }
+
+    BOOL nowExtra = [self hasActiveNavOrAlertSection];
+    if (prevExtra != nowExtra) {
+        [self refreshAppearanceAndPositionInSuperviewAnimated:YES];
+    } else {
+        [self setNeedsLayout];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    BOOL vertical = ([CAPrefs shared].wazeBubbleStyle == 1);
+    BOOL hasExtra = [self hasActiveNavOrAlertSection];
+
+    self.blurCard.frame = b;
+    self.blurCard.layer.cornerRadius = vertical ? 20.0 : (b.size.height * 0.5);
+    self.tintOverlay.frame = b;
+
+    if (vertical) {
+        // Vertical Dock Pill (56 x 106..138)
+        self.limitSignOuter.frame = CGRectMake((b.size.width - 38.0) * 0.5, 8.0, 38.0, 38.0);
+        self.liveDot.frame = CGRectMake(b.size.width - 12.0, 8.0, 6.0, 6.0);
+        self.speedValueLabel.frame = CGRectMake(2.0, 49.0, b.size.width - 4.0, 26.0);
+        self.speedUnitLabel.text = @"km/h";
+        self.speedUnitLabel.frame = CGRectMake(2.0, 74.0, b.size.width - 4.0, 13.0);
+
+        self.navDivider.hidden = !hasExtra;
+        self.navSymbolLabel.hidden = !hasExtra;
+        self.navDetailLabel.hidden = !hasExtra;
+        self.navSubLabel.hidden = YES;
+
+        if (hasExtra) {
+            self.navDivider.frame = CGRectMake(10.0, 92.0, b.size.width - 20.0, 1.0);
+            self.navSymbolLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBlack];
+            self.navSymbolLabel.frame = CGRectMake(2.0, 95.0, b.size.width - 4.0, 19.0);
+            self.navDetailLabel.textAlignment = NSTextAlignmentCenter;
+            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+            self.navDetailLabel.frame = CGRectMake(2.0, 114.0, b.size.width - 4.0, 15.0);
+        }
+    } else {
+        // Horizontal Glass Pill (134..228 x 50)
+        self.limitSignOuter.frame = CGRectMake(7.0, (b.size.height - 38.0) * 0.5, 38.0, 38.0);
+        self.speedValueLabel.frame = CGRectMake(48.0, 4.0, 68.0, 27.0);
+        self.speedUnitLabel.text = @"km/h • WAZE";
+        self.speedUnitLabel.frame = CGRectMake(47.0, 31.0, 72.0, 13.0);
+        self.liveDot.frame = CGRectMake(116.0, 9.0, 6.0, 6.0);
+
+        self.navDivider.hidden = !hasExtra;
+        self.navSymbolLabel.hidden = !hasExtra;
+        self.navDetailLabel.hidden = !hasExtra;
+        self.navSubLabel.hidden = !hasExtra;
+
+        if (hasExtra) {
+            self.navDivider.frame = CGRectMake(126.0, 9.0, 1.0, b.size.height - 18.0);
+            self.navSymbolLabel.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBlack];
+            self.navSymbolLabel.frame = CGRectMake(130.0, 6.0, 24.0, 24.0);
+            self.navDetailLabel.textAlignment = NSTextAlignmentLeft;
+            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBold];
+            self.navDetailLabel.frame = CGRectMake(155.0, 7.0, b.size.width - 163.0, 17.0);
+            self.navSubLabel.frame = CGRectMake(132.0, 27.0, b.size.width - 140.0, 15.0);
+        }
+    }
+}
+
+- (void)refreshAppearanceAndPositionInSuperviewAnimated:(BOOL)animated {
+    CAPrefs *prefs = [CAPrefs shared];
+    BOOL visible = prefs.enabled && prefs.wazeBubbleEnabled;
+    self.hidden = !visible;
+    if (!visible || !self.superview) return;
+
+    CGRect sv = self.superview.bounds;
+    if (sv.size.width < 100 || sv.size.height < 100) return;
+
+    CGSize baseSize = [self preferredUnscaledSize];
+    CGFloat sc = prefs.wazeBubbleScale;
+
+    CGPoint targetCenter;
+    if (prefs.wazeBubbleNormX >= 0.0 && prefs.wazeBubbleNormX <= 1.0 &&
+        prefs.wazeBubbleNormY >= 0.0 && prefs.wazeBubbleNormY <= 1.0) {
+        targetCenter = CGPointMake(prefs.wazeBubbleNormX * sv.size.width,
+                                   prefs.wazeBubbleNormY * sv.size.height);
+    } else {
+        if (prefs.wazeBubbleStyle == 1) {
+            // Vertical style defaults right onto the CarPlay Dock upper area (matching reference video!)
+            CGFloat dockX = self.dockOnRightEdge ? (sv.size.width - 29.0) : 29.0;
+            targetCenter = CGPointMake(dockX, MIN(sv.size.height * 0.44, 185.0));
+        } else {
+            // Horizontal pill defaults to top-center of content area (out of the way of map center & YouTube controls)
+            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.5, 32.0);
+        }
+    }
+
+    CGFloat halfW = (baseSize.width * sc) * 0.5 + 4.0;
+    CGFloat halfH = (baseSize.height * sc) * 0.5 + 4.0;
+    targetCenter.x = MAX(halfW, MIN(sv.size.width - halfW, targetCenter.x));
+    targetCenter.y = MAX(halfH, MIN(sv.size.height - halfH, targetCenter.y));
+
+    void (^applyBlock)(void) = ^{
+        self.transform = CGAffineTransformIdentity;
+        self.bounds = CGRectMake(0, 0, baseSize.width, baseSize.height);
+        self.center = targetCenter;
+        [self layoutIfNeeded];
+        self.transform = CGAffineTransformMakeScale(sc, sc);
+    };
+
+    if (animated) {
+        [UIView animateWithDuration:0.24 delay:0 usingSpringWithDamping:0.84 initialSpringVelocity:0.3 options:UIViewAnimationOptionCurveEaseInOut animations:applyBlock completion:nil];
+    } else {
+        applyBlock();
+    }
+    [self.superview bringSubviewToFront:self];
+}
+
+#pragma mark - Interactive Gestures (Drag + Edge Snap, Double-Tap Layout Morph, Single-Tap Focus Waze)
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    if (!self.superview) return;
+    CGRect sv = self.superview.bounds;
+    CGPoint delta = [pan translationInView:self.superview];
+    CGFloat sc = [CAPrefs shared].wazeBubbleScale;
+    CGFloat halfW = (self.bounds.size.width * sc) * 0.5 + 4.0;
+    CGFloat halfH = (self.bounds.size.height * sc) * 0.5 + 4.0;
+
+    CGPoint c = CGPointMake(self.center.x + delta.x, self.center.y + delta.y);
+    c.x = MAX(halfW, MIN(sv.size.width - halfW, c.x));
+    c.y = MAX(halfH, MIN(sv.size.height - halfH, c.y));
+    self.center = c;
+    [pan setTranslation:CGPointZero inView:self.superview];
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        // Magnetic snap if dragged close to top, bottom, left, or right Dock strip
+        if (c.x > sv.size.width - halfW - 22.0) c.x = sv.size.width - halfW;
+        else if (c.x < halfW + 22.0) c.x = halfW;
+        if (c.y < halfH + 16.0) c.y = halfH + 4.0;
+
+        [UIView animateWithDuration:0.18 animations:^{
+            self.center = c;
+        }];
+
+        CGFloat nx = c.x / MAX(sv.size.width, 1.0);
+        CGFloat ny = c.y / MAX(sv.size.height, 1.0);
+        [[CAPrefs shared] updateValue:@(nx) forKey:@"wazeBubbleNormX"];
+        [[CAPrefs shared] updateValue:@(ny) forKey:@"wazeBubbleNormY"];
+        CALogInfo(@"BUBBLE", @"Moved Waze Floating Bubble to norm=(%.3f, %.3f)", nx, ny);
+    }
+}
+
+- (void)handleDoubleTap {
+    NSInteger nextStyle = ([CAPrefs shared].wazeBubbleStyle == 1) ? 0 : 1;
+    // Reset custom norm coords when toggling Vertical <-> Horizontal so it snaps cleanly to Dock or Top Bar
+    [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormX"];
+    [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormY"];
+    [[CAPrefs shared] updateValue:@(nextStyle) forKey:@"wazeBubbleStyle"];
+    [self refreshAppearanceAndPositionInSuperviewAnimated:YES];
+    CALogInfo(@"BUBBLE", @"Toggled Waze Floating Bubble style -> %@", nextStyle == 1 ? @"Vertical (Dock)" : @"Horizontal");
+}
+
+- (void)handleSingleTap {
+    CALogInfo(@"BUBBLE", @"Single-tapped Waze Floating Bubble (quick-focus Waze Mod)");
+    if (self.onSingleTap) {
+        self.onSingleTap();
+    }
+}
+
+@end

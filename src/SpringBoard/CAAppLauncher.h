@@ -12,11 +12,13 @@
 
 + (instancetype)shared;
 
-// Returns sorted list of launchable user & visible system apps
+// Returns sorted list of launchable user, TrollStore & visible system apps
 - (NSArray<CAAppEntry *> *)allAvailableApps;
 - (NSArray<CAAppEntry *> *)bridgedAppEntries;
+- (BOOL)isAppInstalled:(NSString *)bundleID;
 - (NSString *)displayNameForBundleID:(NSString *)bundleID;
 - (UIImage *)iconForBundleID:(NSString *)bundleID;
+- (UIImage *)carAirBrandIcon;
 
 // Finds or launches the app's canonical phone UIWindowScene FBScene (ignoring CarPlay template scenes)
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID;
@@ -32,5 +34,8 @@
 - (BOOL)isSceneActivelyHosted:(FBScene *)scene;
 - (void)applyHostedOverrideIfNeededForScene:(FBScene *)scene
                             mutableSettings:(UIMutableApplicationSceneSettings *)settings;
+
+// Keeps Waze Mod alive & foregrounded in background while watching Full-Screen YouTube or on CarPlay Home
+- (void)setBackgroundKeepAliveEnabled:(BOOL)keepAlive forBundleID:(NSString *)bundleID;
 
 @end

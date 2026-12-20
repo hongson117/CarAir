@@ -9,6 +9,8 @@ TWEAK_NAME = CarAirSB CarAirClient
 CarAirSB_FILES = \
 	src/SpringBoard/CarAirSB.x \
 	src/SpringBoard/CAAppLauncher.m \
+	src/SpringBoard/CAIPCBridge.m \
+	src/SpringBoard/CAWazeBubbleView.m \
 	src/SpringBoard/CASceneHostView.m \
 	src/SpringBoard/CASplitWorkspaceViewController.m \
 	src/SpringBoard/CADeskSimulatorManager.m \
@@ -17,14 +19,14 @@ CarAirSB_FILES = \
 	src/Common/CALogger.m \
 	src/Common/CAPrefs.m
 CarAirSB_CFLAGS = -fobjc-arc -Isrc/Common -Isrc/SpringBoard -Wno-deprecated-declarations
-CarAirSB_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
+CarAirSB_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore CoreLocation
 
 CarAirClient_FILES = \
 	src/Client/CarAirClient.x \
 	src/Common/CALogger.m \
 	src/Common/CAPrefs.m
 CarAirClient_CFLAGS = -fobjc-arc -Isrc/Common -Wno-deprecated-declarations
-CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics
+CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics CoreLocation
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

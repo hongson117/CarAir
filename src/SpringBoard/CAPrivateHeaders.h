@@ -269,6 +269,7 @@
 @end
 
 @interface SBApplicationSceneHandle : NSObject
+- (NSString *)sceneIdentifier;
 - (SBApplication *)application;
 - (FBScene *)sceneIfExists;
 - (FBScene *)scene;

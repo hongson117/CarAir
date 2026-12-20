@@ -2,6 +2,7 @@
 #import "CAPrefs.h"
 #import "CALogger.h"
 #import <objc/runtime.h>
+#include <roothide.h>
 
 @implementation CAAppEntry
 @end
@@ -9,6 +10,8 @@
 @interface CAHostedSceneRecord : NSObject
 @property (nonatomic, weak) FBScene *scene;
 @property (nonatomic, copy) NSString *sceneID;
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, assign) BOOL isBackgroundKeepAliveOnly;
 @property (nonatomic, assign) CGRect targetFrame;
 @property (nonatomic, assign) UIInterfaceOrientation targetOrientation;
 @property (nonatomic, strong) FBSDisplayConfiguration *targetDisplayConfig;
@@ -23,7 +26,9 @@
 
 @interface CAAppLauncher ()
 @property (nonatomic, strong) NSMutableDictionary<NSString *, CAHostedSceneRecord *> *hostedRecords;
+@property (nonatomic, strong) NSMutableSet<NSString *> *keepAliveBundleIDs;
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *iconCache;
+@property (nonatomic, strong) UIImage *cachedBrandIcon;
 @property (nonatomic, strong) NSMutableSet<id> *activeTransactions;
 @end
 
@@ -42,11 +47,34 @@
     self = [super init];
     if (self) {
         _hostedRecords = [NSMutableDictionary dictionary];
+        _keepAliveBundleIDs = [NSMutableSet set];
         _iconCache = [[NSCache alloc] init];
         _iconCache.countLimit = 120;
         _activeTransactions = [NSMutableSet set];
     }
     return self;
+}
+
+- (UIImage *)carAirBrandIcon {
+    if (self.cachedBrandIcon) return self.cachedBrandIcon;
+    NSString *p1 = jbroot(@"/Library/PreferenceBundles/CarAirPrefs.bundle/HeaderIcon@3x.png");
+    UIImage *img = [UIImage imageWithContentsOfFile:p1];
+    if (!img) {
+        NSString *p2 = jbroot(@"/Library/PreferenceBundles/CarAirPrefs.bundle/icon@3x.png");
+        img = [UIImage imageWithContentsOfFile:p2];
+    }
+    if (img) self.cachedBrandIcon = img;
+    return img;
+}
+
+- (BOOL)isAppInstalled:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    Class sbCtrlCls = NSClassFromString(@"SBApplicationController");
+    if (sbCtrlCls && [sbCtrlCls respondsToSelector:@selector(sharedInstance)]) {
+        SBApplication *app = [[sbCtrlCls sharedInstance] applicationWithBundleIdentifier:bundleID];
+        return (app != nil);
+    }
+    return YES;
 }
 
 - (NSString *)displayNameForBundleID:(NSString *)bundleID {
@@ -63,6 +91,9 @@
             }
         }
     }
+    if ([bundleID isEqualToString:@"com.waze.iphone"]) return @"Waze";
+    if ([bundleID isEqualToString:@"com.google.ios.youtube"]) return @"YouTube";
+    if ([bundleID isEqualToString:@"com.google.Maps"]) return @"Google Maps";
     return [[bundleID componentsSeparatedByString:@"."] lastObject] ?: bundleID;
 }
 
@@ -73,7 +104,6 @@
 
     UIImage *img = nil;
     if ([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
-        // format 2 = standard SpringBoard home screen app icon (60x60 pt)
         img = [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:[UIScreen mainScreen].scale];
     }
     if (img) {
@@ -109,8 +139,8 @@
         if (skip) continue;
 
         NSString *type = [p respondsToSelector:@selector(applicationType)] ? p.applicationType : @"User";
-        // Include all User apps + useful visible Apple apps (Safari, Maps, Music, Podcasts, Files, Preferences, etc.)
-        if ([type isEqualToString:@"System"]) {
+        // Note: TrollStore apps (like Waze Mod) have applicationType == "System" AND have a valid SBApplication
+        if ([type isEqualToString:@"System"] && [bid hasPrefix:@"com.apple."]) {
             Class sbCtrlCls = NSClassFromString(@"SBApplicationController");
             SBApplication *sbApp = sbCtrlCls ? [[sbCtrlCls sharedInstance] applicationWithBundleIdentifier:bid] : nil;
             if (!sbApp) continue;
@@ -138,7 +168,7 @@
         if (!bid.length) continue;
         if (sbCtrlCls) {
             SBApplication *sbApp = [[sbCtrlCls sharedInstance] applicationWithBundleIdentifier:bid];
-            if (!sbApp) continue; // skip starter bundle IDs that are not installed on this device
+            if (!sbApp) continue;
         }
         CAAppEntry *e = [[CAAppEntry alloc] init];
         e.bundleID = bid;
@@ -149,17 +179,23 @@
     return entries;
 }
 
++ (NSString *)bundleIDForScene:(FBScene *)scene {
+    if (!scene) return nil;
+    if (scene.clientProcess && scene.clientProcess.bundleIdentifier.length) {
+        return scene.clientProcess.bundleIdentifier;
+    }
+    if (scene.definition && scene.definition.clientIdentity) {
+        NSString *bid = [scene.definition.clientIdentity bundleIdentifier];
+        if (bid.length) return bid;
+    }
+    return nil;
+}
+
 + (BOOL)isPhoneApplicationScene:(FBScene *)scene matchingBundleID:(NSString *)bundleID {
     if (!scene || !scene.isValid || !bundleID.length) return NO;
 
-    NSString *clientBid = nil;
-    if (scene.clientProcess && scene.clientProcess.bundleIdentifier.length) {
-        clientBid = scene.clientProcess.bundleIdentifier;
-    } else if (scene.definition && scene.definition.clientIdentity) {
-        clientBid = [scene.definition.clientIdentity bundleIdentifier];
-    }
+    NSString *clientBid = [self bundleIDForScene:scene];
     if (![clientBid isEqualToString:bundleID]) {
-        // Fallback check on scene identifier format "sceneID:<bundleID>-..."
         NSString *prefix = [NSString stringWithFormat:@"sceneID:%@-", bundleID];
         if (![scene.identifier hasPrefix:prefix] && ![scene.identifier isEqualToString:bundleID]) {
             return NO;
@@ -178,26 +214,59 @@
     }
     if ([scene.identifier containsString:@"CarPlay"] ||
         [scene.identifier containsString:@"CPTemplate"] ||
-        [scene.identifier containsString:@"Dashboard"]) {
+        [scene.identifier containsString:@"Dashboard"] ||
+        [scene.identifier containsString:@"Cluster"]) {
         return NO;
     }
     return YES;
 }
 
+- (NSString *)preferredPhoneSceneIdentifierForBundleID:(NSString *)bundleID {
+    // For multi-scene apps like Waze v5.23.0 (UIApplicationSupportsMultipleScenes = YES),
+    // SpringBoard tracks the persisted phone UISceneSession handle as "sceneID:com.waze.iphone-<UUID>".
+    Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
+    if (coordCls && [coordCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
+        SBMainDisplaySceneManager *sbMgr = [coordCls mainDisplaySceneManager];
+        if ([sbMgr respondsToSelector:@selector(externalApplicationSceneHandles)]) {
+            NSSet<SBApplicationSceneHandle *> *handles = [sbMgr externalApplicationSceneHandles];
+            for (SBApplicationSceneHandle *h in handles) {
+                SBApplication *app = [h respondsToSelector:@selector(application)] ? [h application] : nil;
+                if ([app.bundleIdentifier isEqualToString:bundleID]) {
+                    NSString *sid = [h respondsToSelector:@selector(sceneIdentifier)] ? [h sceneIdentifier] : nil;
+                    if (sid.length &&
+                        ![sid containsString:@"CarPlay"] &&
+                        ![sid containsString:@"CPTemplate"] &&
+                        ![sid containsString:@"Dashboard"] &&
+                        ![sid containsString:@"Cluster"]) {
+                        return sid;
+                    }
+                }
+            }
+        }
+    }
+    return [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
+}
+
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID {
     if (!bundleID.length) return nil;
 
-    // 1. Check FBSceneManager directly by canonical sceneID first (populated by FBApplicationUpdateScenesTransaction)
     FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
+    NSString *preferredID = [self preferredPhoneSceneIdentifierForBundleID:bundleID];
+    if (mgr && preferredID.length && [mgr respondsToSelector:@selector(sceneWithIdentifier:)]) {
+        FBScene *direct = [mgr sceneWithIdentifier:preferredID];
+        if (direct && direct.isValid && [CAAppLauncher isPhoneApplicationScene:direct matchingBundleID:bundleID]) {
+            return direct;
+        }
+    }
+
     NSString *canonicalID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
-    if (mgr && [mgr respondsToSelector:@selector(sceneWithIdentifier:)]) {
+    if (mgr && ![canonicalID isEqualToString:preferredID] && [mgr respondsToSelector:@selector(sceneWithIdentifier:)]) {
         FBScene *direct = [mgr sceneWithIdentifier:canonicalID];
         if (direct && direct.isValid) {
             return direct;
         }
     }
 
-    // 2. Check SpringBoard's SBMainDisplaySceneManager handles (where normal iOS 16 app scenes live!)
     Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
     if (coordCls && [coordCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
         SBMainDisplaySceneManager *sbMgr = [coordCls mainDisplaySceneManager];
@@ -218,14 +287,13 @@
         }
     }
 
-    // 3. Also enumerate FBSceneManager scenes
     if (!mgr) return nil;
 
     __block FBScene *bestScene = nil;
     [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
         if ([CAAppLauncher isPhoneApplicationScene:scene matchingBundleID:bundleID]) {
             bestScene = scene;
-            if ([scene.identifier hasSuffix:@"-default"] || [scene.identifier hasPrefix:@"CarAirScene:"]) {
+            if ([scene.identifier isEqualToString:preferredID] || [scene.identifier hasSuffix:@"-default"]) {
                 *stop = YES;
             }
         }
@@ -250,17 +318,26 @@
     BOOL procRunning = [self isProcessRunningForBundleID:bundleID];
 
     if (scene && (procRunning || scene.clientProcess.pid > 0)) {
+        CALogInfo(@"SCENE", @"Scene ready for %@: id=%@ pid=%d contentState=%ld",
+                  bundleID, scene.identifier,
+                  scene.clientProcess ? scene.clientProcess.pid : 0,
+                  (long)scene.contentState);
         if (completion) completion(scene, nil);
         return;
     }
 
     if (attemptsLeft <= 0) {
         if (scene) {
+            CALogWarn(@"SCENE", @"Scene poll reached limit for %@ with partial scene=%@ (procRunning=%d)",
+                      bundleID, scene.identifier, procRunning);
             if (completion) completion(scene, nil);
         } else {
+            BOOL installed = [self isAppInstalled:bundleID];
+            CALogError(@"SCENE", @"Timed out waiting for FBScene of %@ (installed=%d, procRunning=%d). Fix hint: check if app crashed on launch or requires TrollStore re-sign.",
+                       bundleID, installed, procRunning);
             NSError *err = [NSError errorWithDomain:@"com.carair.launcher"
                                                code:-1
-                                           userInfo:@{NSLocalizedDescriptionKey: @"Timed out waiting for FBScene"}];
+                                           userInfo:@{NSLocalizedDescriptionKey: installed ? @"Quá thời gian chờ mở FBScene" : @"Ứng dụng chưa được cài đặt"}];
             if (completion) completion(nil, err);
         }
         return;
@@ -277,7 +354,7 @@
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
         Class txCls = NSClassFromString(@"FBApplicationUpdateScenesTransaction");
         if (!txCls || !mainDisp) {
-            CALog(@"Missing FBApplicationUpdateScenesTransaction (%@) or mainDisp (%@)", txCls, mainDisp);
+            CALogError(@"SCENE", @"Missing FBApplicationUpdateScenesTransaction (%@) or mainDisp (%@)", txCls, mainDisp);
             if (completion) completion(nil, [NSError errorWithDomain:@"com.carair" code:-3 userInfo:nil]);
             return;
         }
@@ -332,21 +409,23 @@
             }
         }];
 
-        NSString *sceneID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
+        NSString *sceneID = [self preferredPhoneSceneIdentifierForBundleID:bundleID];
         [tx updateSceneWithIdentifier:sceneID parameters:params transitionContext:nil];
 
         [self.activeTransactions addObject:tx];
-        CALog(@"Beginning FBApplicationUpdateScenesTransaction for %@ (sceneID=%@)", bundleID, sceneID);
+        CALogInfo(@"SCENE", @"Beginning FBApplicationUpdateScenesTransaction for %@ (sceneID=%@)", bundleID, sceneID);
         [tx begin];
 
-        // Release transaction reference after 6s once completed
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if ([tx respondsToSelector:@selector(isFailed)] && [tx isFailed]) {
+                CALogWarn(@"SCENE", @"FBApplicationUpdateScenesTransaction reported isFailed=YES for %@ (%@)", bundleID, sceneID);
+            }
             [self.activeTransactions removeObject:tx];
         });
 
-        [self pollForSceneOfBundleID:bundleID attempts:25 completion:completion];
+        [self pollForSceneOfBundleID:bundleID attempts:28 completion:completion];
     } @catch (NSException *e) {
-        CALog(@"startSceneTransactionForBundleID(%@) exception: %@", bundleID, e);
+        CALogError(@"SCENE", @"startSceneTransactionForBundleID(%@) exception: %@ — %@", bundleID, e.name, e.reason);
         if (completion) completion(nil, [NSError errorWithDomain:@"com.carair" code:-4 userInfo:@{NSLocalizedDescriptionKey: e.reason ?: @"Transaction exception"}]);
     }
 }
@@ -358,12 +437,17 @@
         return;
     }
 
-    // 1. Reuse existing live FBScene if already created and has an active client process
+    if (![self isAppInstalled:bundleID]) {
+        CALogError(@"SCENE", @"Cannot launch %@: app is not installed on this device.", bundleID);
+        if (completion) completion(nil, [NSError errorWithDomain:@"com.carair" code:-5 userInfo:@{NSLocalizedDescriptionKey: @"Ứng dụng chưa cài đặt"}]);
+        return;
+    }
+
     FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
     if (existing && (existing.clientProcess.pid > 0 || [self isProcessRunningForBundleID:bundleID])) {
-        CALog(@"Reusing live phone FBScene %@ for %@ (contentState=%ld, pid=%d)",
-              existing.identifier, bundleID, (long)existing.contentState,
-              existing.clientProcess ? existing.clientProcess.pid : 0);
+        CALogInfo(@"SCENE", @"Reusing live phone FBScene %@ for %@ (contentState=%ld, pid=%d)",
+                  existing.identifier, bundleID, (long)existing.contentState,
+                  existing.clientProcess ? existing.clientProcess.pid : 0);
         [existing updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
             [s setForeground:YES];
             if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
@@ -372,12 +456,10 @@
         return;
     }
 
-    // 2. If a headless process is running WITHOUT any FBScene (remnant from earlier test), terminate it cleanly
-    // so FBApplicationUpdateScenesTransaction launches it with proper FBSApplicationInitializationContext!
     if (!existing && [self isProcessRunningForBundleID:bundleID]) {
         FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
         if (sys && [sys respondsToSelector:@selector(terminateApplication:forReason:andReport:withDescription:completion:)]) {
-            CALog(@"Terminating headless process %@ before FBApplicationUpdateScenesTransaction...", bundleID);
+            CALogWarn(@"SCENE", @"Terminating headless process %@ before clean FBApplicationUpdateScenesTransaction bootstrap...", bundleID);
             [sys terminateApplication:bundleID forReason:0 andReport:NO withDescription:@"CarAir scene bootstrap" completion:^{
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self startSceneTransactionForBundleID:bundleID completion:completion];
@@ -387,21 +469,16 @@
         }
     }
 
-    // 3. Use Apple DashBoard's native FBApplicationUpdateScenesTransaction (supports BOTH legacy YouTube & UIScene Google Maps!)
     [self startSceneTransactionForBundleID:bundleID completion:completion];
 }
 
-- (void)registerHostedScene:(FBScene *)scene
-                targetFrame:(CGRect)frame
-                orientation:(UIInterfaceOrientation)orientation
-       displayConfiguration:(FBSDisplayConfiguration *)displayConfig {
-    if (!scene || !scene.identifier.length) return;
-
+- (CAHostedSceneRecord *)ensureRecordForScene:(FBScene *)scene {
     CAHostedSceneRecord *rec = self.hostedRecords[scene.identifier];
     if (!rec) {
         rec = [[CAHostedSceneRecord alloc] init];
         rec.scene = scene;
         rec.sceneID = scene.identifier;
+        rec.bundleID = [CAAppLauncher bundleIDForScene:scene];
         CGRect origF = scene.settings ? scene.settings.frame : CGRectMake(0, 0, 414, 736);
         if (origF.size.width < 50 || origF.size.height < 50) {
             origF = CGRectMake(0, 0, 414, 736);
@@ -424,8 +501,17 @@
             }
         }
     }
-
     rec.scene = scene;
+    return rec;
+}
+
+- (void)registerHostedScene:(FBScene *)scene
+                targetFrame:(CGRect)frame
+                orientation:(UIInterfaceOrientation)orientation
+       displayConfiguration:(FBSDisplayConfiguration *)displayConfig {
+    if (!scene || !scene.identifier.length) return;
+    CAHostedSceneRecord *rec = [self ensureRecordForScene:scene];
+    rec.isBackgroundKeepAliveOnly = NO;
     rec.targetFrame = frame;
     rec.targetOrientation = orientation;
     rec.targetDisplayConfig = displayConfig ?: rec.originalDisplayConfig;
@@ -434,18 +520,41 @@
 - (void)unregisterHostedScene:(FBScene *)scene restoreToMainScreen:(BOOL)restore {
     if (!scene || !scene.identifier.length) return;
     CAHostedSceneRecord *rec = self.hostedRecords[scene.identifier];
+    if (!rec) return;
+
+    NSString *bid = rec.bundleID ?: [CAAppLauncher bundleIDForScene:scene];
+    // If Waze Mod background keep-alive is active (e.g. user maximized YouTube full-screen),
+    // keep Waze's scene alive in background instead of suspending it!
+    if (restore && bid.length && [self.keepAliveBundleIDs containsObject:bid] &&
+        [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground) {
+        rec.isBackgroundKeepAliveOnly = YES;
+        FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration]
+            ?: rec.originalDisplayConfig;
+        rec.targetDisplayConfig = mainDisp;
+        rec.targetFrame = CGRectMake(0, 0, 390, 480);
+        rec.targetOrientation = UIInterfaceOrientationPortrait;
+        CALogInfo(@"WAZE", @"Keeping %@ scene (%@) alive in background for continuous GPS, voice & Floating Bubble.",
+                  bid, scene.identifier);
+        @try {
+            [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+                [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
+            }];
+        } @catch (__unused NSException *e) {}
+        return;
+    }
+
     if (rec.underLockAssertion && [rec.underLockAssertion respondsToSelector:@selector(invalidate)]) {
         @try { [rec.underLockAssertion performSelector:@selector(invalidate)]; } @catch (__unused NSException *e) {}
         rec.underLockAssertion = nil;
     }
     [self.hostedRecords removeObjectForKey:scene.identifier];
 
-    if (restore && rec && scene.isValid) {
+    if (restore && scene.isValid) {
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration]
             ?: rec.originalDisplayConfig;
         CGRect mainBounds = mainDisp ? mainDisp.bounds : CGRectMake(0, 0, 414, 736);
-        CALog(@"Restoring scene %@ back to iPhone main display bounds %@",
-              scene.identifier, NSStringFromCGRect(mainBounds));
+        CALogInfo(@"SCENE", @"Restoring scene %@ back to iPhone main display bounds %@",
+                  scene.identifier, NSStringFromCGRect(mainBounds));
         @try {
             [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
                 if (mainDisp) [s setDisplayConfiguration:mainDisp];
@@ -462,7 +571,49 @@
                 }
             }];
         } @catch (NSException *e) {
-            CALog(@"Restore scene %@ exception: %@", scene.identifier, e);
+            CALogError(@"SCENE", @"Restore scene %@ exception: %@", scene.identifier, e);
+        }
+    }
+}
+
+- (void)setBackgroundKeepAliveEnabled:(BOOL)keepAlive forBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    if (keepAlive) {
+        if (![self isAppInstalled:bundleID] || ![CAPrefs shared].wazeKeepAliveBackground) return;
+        [self.keepAliveBundleIDs addObject:bundleID];
+        FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
+        if (existing && [self isSceneActivelyHosted:existing]) {
+            return; // Already actively hosted in a pane
+        }
+        // Bootstrap or keep Waze Mod alive quietly in background
+        [self acquirePhoneSceneForBundleID:bundleID completion:^(FBScene *scene, NSError *error) {
+            if (!scene || error || ![self.keepAliveBundleIDs containsObject:bundleID]) return;
+            if ([self isSceneActivelyHosted:scene]) return;
+            CAHostedSceneRecord *rec = [self ensureRecordForScene:scene];
+            rec.bundleID = bundleID;
+            rec.isBackgroundKeepAliveOnly = YES;
+            rec.targetDisplayConfig = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
+            rec.targetFrame = CGRectMake(0, 0, 390, 480);
+            rec.targetOrientation = UIInterfaceOrientationPortrait;
+            @try {
+                [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+                    [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
+                }];
+            } @catch (__unused NSException *e) {}
+            CALogInfo(@"WAZE", @"Activated background keep-alive on %@ (%@)", bundleID, scene.identifier);
+        }];
+    } else {
+        [self.keepAliveBundleIDs removeObject:bundleID];
+        NSArray<CAHostedSceneRecord *> *allRecs = [self.hostedRecords allValues];
+        for (CAHostedSceneRecord *rec in allRecs) {
+            if (rec.isBackgroundKeepAliveOnly &&
+                ([rec.bundleID isEqualToString:bundleID] || [rec.sceneID containsString:bundleID])) {
+                if (rec.scene) {
+                    [self unregisterHostedScene:rec.scene restoreToMainScreen:YES];
+                } else {
+                    [self.hostedRecords removeObjectForKey:rec.sceneID];
+                }
+            }
         }
     }
 }

@@ -1,14 +1,23 @@
 #import "CARootListController.h"
 #import "CAAppPickerViewController.h"
 #import "CALogViewerViewController.h"
+#import <QuartzCore/QuartzCore.h>
 #import <Preferences/PSSpecifier.h>
 #import "CAPrefs.h"
 #import "CALogger.h"
 #include <roothide.h>
 #include <notify.h>
 #include <spawn.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 extern char **environ;
+
+@interface LSApplicationProxy_CAPrefs : NSObject
++ (instancetype)applicationProxyForIdentifier:(NSString *)identifier;
+- (NSString *)localizedName;
+@end
 
 @implementation CARootListController
 
@@ -19,10 +28,100 @@ extern char **environ;
     return _specifiers;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self setupBrandHeaderView];
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [[CAPrefs shared] reload];
     [self reloadSpecifiers];
+    [self setupBrandHeaderView];
+}
+
+- (void)setupBrandHeaderView {
+    UITableView *tv = [self valueForKey:@"_table"];
+    if (![tv isKindOfClass:[UITableView class]]) return;
+
+    CGFloat width = tv.bounds.size.width > 100 ? tv.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 118.0)];
+    header.backgroundColor = [UIColor clearColor];
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(16.0, 10.0, width - 32.0, 98.0)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.11 blue:0.13 alpha:1.0];
+    card.layer.cornerRadius = 18.0;
+    if (@available(iOS 13.0, *)) {
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithRed:0.18 green:0.82 blue:0.58 alpha:0.32].CGColor;
+    card.layer.shadowColor = [UIColor blackColor].CGColor;
+    card.layer.shadowOpacity = 0.22;
+    card.layer.shadowRadius = 10.0;
+    card.layer.shadowOffset = CGSizeMake(0, 4);
+
+    NSBundle *prefsBundle = [NSBundle bundleForClass:[self class]];
+    UIImage *logo = [UIImage imageNamed:@"HeaderIcon" inBundle:prefsBundle compatibleWithTraitCollection:nil];
+    if (!logo) {
+        NSString *p = jbroot(@"/Library/PreferenceBundles/CarAirPrefs.bundle/HeaderIcon@3x.png");
+        logo = [UIImage imageWithContentsOfFile:p];
+    }
+
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:CGRectMake(16.0, 15.0, 68.0, 68.0)];
+    iconView.image = logo;
+    iconView.contentMode = UIViewContentModeScaleAspectFit;
+    iconView.layer.cornerRadius = 16.0;
+    iconView.clipsToBounds = YES;
+    [card addSubview:iconView];
+
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(98.0, 16.0, card.bounds.size.width - 112.0, 26.0)];
+    titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    titleLbl.text = @"CarAir";
+    titleLbl.textColor = [UIColor whiteColor];
+    titleLbl.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightHeavy];
+    [card addSubview:titleLbl];
+
+    UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 134.0, 20.0)];
+    badgeLbl.text = @"v1.1.0 • Waze Mod";
+    badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
+    badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
+    badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    badgeLbl.textAlignment = NSTextAlignmentCenter;
+    badgeLbl.layer.cornerRadius = 10.0;
+    badgeLbl.clipsToBounds = YES;
+    [card addSubview:badgeLbl];
+
+    UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(98.0, 44.0, card.bounds.size.width - 112.0, 38.0)];
+    subLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    subLbl.numberOfLines = 2;
+    NSString *leftName = [self friendlyAppNameForBundleID:[CAPrefs shared].leftBundleID];
+    NSString *rightName = [self friendlyAppNameForBundleID:[CAPrefs shared].rightBundleID];
+    subLbl.text = [NSString stringWithFormat:@"Chia đôi CarPlay (%@ + %@)\nBong bóng tốc độ Waze & Log đa tiến trình",
+                   leftName, rightName];
+    subLbl.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
+    subLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    [card addSubview:subLbl];
+
+    [header addSubview:card];
+    tv.tableHeaderView = header;
+}
+
+- (NSString *)friendlyAppNameForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return @"App";
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    if (proxyCls && [proxyCls respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+        id proxy = [proxyCls applicationProxyForIdentifier:bundleID];
+        if (proxy && [proxy respondsToSelector:@selector(localizedName)]) {
+            NSString *loc = [proxy localizedName];
+            if (loc.length > 0) return loc;
+        }
+    }
+    if ([bundleID isEqualToString:@"com.waze.iphone"]) return @"Waze";
+    if ([bundleID isEqualToString:@"com.google.ios.youtube"]) return @"YouTube";
+    if ([bundleID isEqualToString:@"com.google.Maps"]) return @"Google Maps";
+    return [[bundleID componentsSeparatedByString:@"."] lastObject] ?: bundleID;
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -48,12 +147,12 @@ extern char **environ;
 
 - (NSString *)leftAppNameString:(__unused PSSpecifier *)specifier {
     [[CAPrefs shared] reload];
-    return [[CAPrefs shared].leftBundleID componentsSeparatedByString:@"."].lastObject ?: @"YouTube";
+    return [self friendlyAppNameForBundleID:[CAPrefs shared].leftBundleID];
 }
 
 - (NSString *)rightAppNameString:(__unused PSSpecifier *)specifier {
     [[CAPrefs shared] reload];
-    return [[CAPrefs shared].rightBundleID componentsSeparatedByString:@"."].lastObject ?: @"Maps";
+    return [self friendlyAppNameForBundleID:[CAPrefs shared].rightBundleID];
 }
 
 - (void)openBridgedAppsPicker {
@@ -78,6 +177,22 @@ extern char **environ;
 
 - (void)toggleDeskSimulator {
     notify_post("com.carair.desk.toggle");
+}
+
+- (void)testWazeBubbleDemo {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(49721);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        NSString *pkt = @"WAZE|spd=58|lim=60|nav=1|trn=right|dst=150|st=Vo Van Kiet|alr=Camera toc do|alrD=220|src=demo";
+        NSData *data = [pkt dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(fd, data.bytes, data.length, 0, (struct sockaddr *)&addr, sizeof(addr));
+        close(fd);
+    }
+    notify_post("com.carair.desk.on");
 }
 
 - (void)respringDevice {

@@ -4,6 +4,7 @@
 #import "CAPrefs.h"
 #import "CAPrivateHeaders.h"
 #import "CAAppLauncher.h"
+#import "CAIPCBridge.h"
 #import "CADeskSimulatorManager.h"
 #import "CACarPlayManager.h"
 #import "CARuntimeDumper.h"
@@ -14,11 +15,14 @@
 
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
-    CALog(@"SpringBoard launched. CarAir v1.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@).",
-          [CAPrefs shared].enabled,
-          (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
-          [CAPrefs shared].leftBundleID,
-          [CAPrefs shared].rightBundleID);
+    [[CAIPCBridge shared] start];
+    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
+              [CAPrefs shared].enabled,
+              (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
+              [CAPrefs shared].leftBundleID,
+              [CAPrefs shared].rightBundleID,
+              [CAPrefs shared].wazeBubbleEnabled,
+              [CAPrefs shared].wazeKeepAliveBackground);
     [CARuntimeDumper registerNotifications];
     [[CADeskSimulatorManager shared] start];
 }
@@ -56,7 +60,7 @@ interceptUpdateForScene:(FBScene *)scene
 
 %end
 
-#pragma mark - CarKit Policy Hooks (Full CarBridge App Whitelisting & Template Bypass)
+#pragma mark - CarKit Policy Hooks (Full CarBridge App Whitelisting & Waze Mod Full Touch UI Bypass)
 
 %hook CRCarPlayAppDeclaration
 
@@ -252,7 +256,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 - (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url {
     NSString *bid = appInfo ? [appInfo bundleIdentifier] : nil;
     if ([CAPrefs shared].enabled && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
-        CALog(@"[CarPlay] Intercepted bridged icon launch on CarPlay: %@ (url=%@)", bid, url);
+        CALogInfo(@"CARPLAY", @"Intercepted bridged icon launch on CarPlay: %@ (url=%@)", bid, url);
         [[CACarPlayManager shared] openBridgedAppOnCarPlay:bid dashboard:self];
         return;
     }
@@ -286,7 +290,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
                  animated:(BOOL)anim
                takeScreen:(BOOL)take {
     if ([CAPrefs shared].enabled && [CAPrefs shared].keepAliveWhenLocked && toMode != 0) {
-        CALog(@"[CarPlay] Bypassing CarPlay lockout mode %ld -> 0", (long)toMode);
+        CALogInfo(@"CARPLAY", @"Bypassing CarPlay lockout mode %ld -> 0", (long)toMode);
         %orig(ctrl, fromMode, 0, NO, NO);
         return;
     }
@@ -307,14 +311,15 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 
 %ctor {
     @autoreleasepool {
-        // Ensure CarKit, CarPlayServices, and DashBoard are mapped into SpringBoard BEFORE %init resolves %hook classes
         dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/CarPlayServices.framework/CarPlayServices", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/DashBoard.framework/DashBoard", RTLD_NOW);
 
         [CAPrefs shared];
+        CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
+        [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALog(@"CarAirSB initialized hooks for SpringBoard + CarKit + DashBoard.");
+        CALogInfo(@"BOOT", @"CarAirSB v1.1.0 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
         %init;
     }
 }

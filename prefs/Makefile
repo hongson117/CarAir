@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME = CarAirPrefs
 
 CarAirPrefs_FILES = CARootListController.m CAAppPickerViewController.m CALogViewerViewController.m ../src/Common/CAPrefs.m ../src/Common/CALogger.m
-CarAirPrefs_FRAMEWORKS = UIKit Foundation CoreGraphics
+CarAirPrefs_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 CarAirPrefs_PRIVATE_FRAMEWORKS = Preferences
 CarAirPrefs_INSTALL_PATH = /Library/PreferenceBundles
 CarAirPrefs_CFLAGS = -fobjc-arc -I../src/Common -Wno-deprecated-declarations

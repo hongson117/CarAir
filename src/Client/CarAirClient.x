@@ -1,31 +1,121 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreLocation/CoreLocation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
 #import "CALogger.h"
 #import "CAPrefs.h"
 
-static BOOL gIsBridgedClient = NO;
+static BOOL gIsBridgedClient = YES;
 static BOOL gIsNavigationApp = NO;
+static BOOL gIsWazeApp = NO;
+
+static int gClientUDPSock = -1;
+static struct sockaddr_in gSBAddr;
+
+static void CAEnsureClientUDPSocket(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gClientUDPSock = socket(AF_INET, SOCK_DGRAM, 0);
+        if (gClientUDPSock >= 0) {
+            int flags = fcntl(gClientUDPSock, F_GETFL, 0);
+            if (flags >= 0) fcntl(gClientUDPSock, F_SETFL, flags | O_NONBLOCK);
+            memset(&gSBAddr, 0, sizeof(gSBAddr));
+            gSBAddr.sin_family = AF_INET;
+            gSBAddr.sin_port = htons(49721);
+            gSBAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        }
+    });
+}
+
+static void CASendUDPToSpringBoard(NSString *msg) {
+    if (!msg.length) return;
+    CAEnsureClientUDPSocket();
+    if (gClientUDPSock < 0) return;
+    NSData *d = [msg dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length > 1400) d = [d subdataWithRange:NSMakeRange(0, 1400)];
+    sendto(gClientUDPSock, d.bytes, d.length, 0, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
+}
+
+static NSString *CASanitizeField(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || !s.length) return @"";
+    NSString *clean = [[s stringByReplacingOccurrencesOfString:@"|" withString:@" "]
+                       stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    if (clean.length > 80) clean = [clean substringToIndex:80];
+    return clean;
+}
+
+static void CASyncPrefsOverUDPAsync(NSString *bundleID) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return;
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 250000; // 250ms timeout
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(49721);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        NSString *req = [NSString stringWithFormat:@"PREFS?|%@", bundleID];
+        NSData *reqData = [req dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(fd, reqData.bytes, reqData.length, 0, (const struct sockaddr *)&addr, sizeof(addr));
+
+        char buf[512];
+        ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, NULL, NULL);
+        close(fd);
+        if (n <= 0) return;
+        buf[n] = '\0';
+        NSString *resp = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        if (![resp hasPrefix:@"PREFS!|"]) return;
+
+        BOOL enabled = YES, audioMix = YES, bridged = YES, verbose = YES;
+        for (NSString *part in [[resp substringFromIndex:7] componentsSeparatedByString:@"|"]) {
+            if ([part hasPrefix:@"enabled="]) enabled = [[part substringFromIndex:8] boolValue];
+            else if ([part hasPrefix:@"audioMix="]) audioMix = [[part substringFromIndex:9] boolValue];
+            else if ([part hasPrefix:@"bridged="]) bridged = [[part substringFromIndex:8] boolValue];
+            else if ([part hasPrefix:@"verbose="]) verbose = [[part substringFromIndex:8] boolValue];
+        }
+        gIsBridgedClient = bridged;
+        [[CAPrefs shared] applyRemoteSyncEnabled:enabled audioMix:audioMix verbose:verbose];
+        CALogInfo(@"IPC", @"Synced client prefs from SpringBoard: enabled=%d bridged=%d audioMix=%d isWaze=%d",
+                  enabled, bridged, audioMix, gIsWazeApp);
+    });
+}
 
 static BOOL CAIsNavigationBundleID(NSString *bid) {
     if (!bid.length) return NO;
     NSString *low = bid.lowercaseString;
-    return ([low isEqualToString:@"com.google.maps"] ||
+    return ([low isEqualToString:@"com.waze.iphone"] ||
+            [low isEqualToString:@"com.google.maps"] ||
             [low isEqualToString:@"com.apple.maps"] ||
+            [low containsString:@"waze"] ||
             [low containsString:@"navitel"] ||
             [low containsString:@"vietmap"] ||
-            [low containsString:@"waze"] ||
             [low containsString:@"sygic"] ||
             [low containsString:@"here.mobility"]);
 }
 
+static NSString *gLastLoggedAudioSig = nil;
+
 static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
                                             AVAudioSessionCategoryOptions *optsInOut) {
-    if (![CAPrefs shared].enabled || ![CAPrefs shared].audioMixEnabled) return;
+    if (!gIsBridgedClient || ![CAPrefs shared].enabled || ![CAPrefs shared].audioMixEnabled) return;
     if (!categoryInOut || !*categoryInOut || !optsInOut) return;
 
-    NSString *cat = *categoryInOut;
+    NSString *origCat = *categoryInOut;
+    AVAudioSessionCategoryOptions origOpts = *optsInOut;
+
+    NSString *cat = origCat;
     if ([cat isEqualToString:AVAudioSessionCategorySoloAmbient]) {
-        // SoloAmbient rejects MixWithOthers (-50); upgrade cleanly to Ambient
         *categoryInOut = AVAudioSessionCategoryAmbient;
         cat = AVAudioSessionCategoryAmbient;
     }
@@ -34,10 +124,256 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
         [cat isEqualToString:AVAudioSessionCategoryAmbient] ||
         [cat isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
         *optsInOut |= AVAudioSessionCategoryOptionMixWithOthers;
-        if (gIsNavigationApp && [cat isEqualToString:AVAudioSessionCategoryPlayback]) {
+        if (gIsNavigationApp && ([cat isEqualToString:AVAudioSessionCategoryPlayback] ||
+                                 [cat isEqualToString:AVAudioSessionCategoryPlayAndRecord])) {
             *optsInOut |= AVAudioSessionCategoryOptionDuckOthers;
         }
     }
+
+    NSString *sig = [NSString stringWithFormat:@"%@:%lu->%@:%lu",
+                     origCat, (unsigned long)origOpts, *categoryInOut, (unsigned long)*optsInOut];
+    if (![sig isEqualToString:gLastLoggedAudioSig]) {
+        gLastLoggedAudioSig = [sig copy];
+        CALogInfo(@"AUDIO", @"Adjusted AVAudioSession (%@): %@", gIsNavigationApp ? @"Nav+Duck" : @"Media+Mix", sig);
+    }
+}
+
+#pragma mark - Waze Mod v5.23.0 Safe Chained Telemetry Hooks
+
+static NSTimeInterval gLastSpeedometerUpdateAt = 0;
+static NSTimeInterval gLastNavPollSentAt = 0;
+static NSTimeInterval gLastAlertSentAt = 0;
+static NSInteger gCachedWazeSpeed = -1;
+static NSInteger gCachedWazeLimit = -1;
+
+typedef void (*CASpeedometerIMP)(id, SEL, NSInteger, NSInteger, id, NSInteger, BOOL, BOOL);
+static CASpeedometerIMP gOrigSpeedometerIMP = NULL;
+
+static void CAHookedSpeedometerUpdate(id self, SEL _cmd,
+                                      NSInteger currentSpeed,
+                                      NSInteger allowedSpeed,
+                                      id units,
+                                      NSInteger alertOffset,
+                                      BOOL alertOffsetFixed,
+                                      BOOL debugLimit) {
+    if (gOrigSpeedometerIMP) {
+        gOrigSpeedometerIMP(self, _cmd, currentSpeed, allowedSpeed, units, alertOffset, alertOffsetFixed, debugLimit);
+    }
+    NSInteger spd = MAX(0, currentSpeed);
+    NSInteger lim = (allowedSpeed > 0 && allowedSpeed <= 160) ? allowedSpeed : 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (spd != gCachedWazeSpeed || lim != gCachedWazeLimit || (now - gLastSpeedometerUpdateAt) >= 1.5) {
+        gCachedWazeSpeed = spd;
+        gCachedWazeLimit = lim;
+        gLastSpeedometerUpdateAt = now;
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|spd=%ld|lim=%ld|src=waze", (long)spd, (long)lim]);
+    }
+}
+
+typedef void (*CALocationUpdateIMP)(id, SEL, id, NSArray<CLLocation *> *);
+static CALocationUpdateIMP gOrigWazeLocMgrIMP = NULL;
+static CALocationUpdateIMP gOrigLocCtrlIMP = NULL;
+
+static void CAHandleWazeLocations(NSArray<CLLocation *> *locs) {
+    if (![locs isKindOfClass:[NSArray class]] || !locs.count) return;
+    CLLocation *loc = locs.lastObject;
+    if (![loc isKindOfClass:[CLLocation class]]) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    // Only send raw GPS speed if SpeedometerVC hasn't pushed within 1.4s
+    if ((now - gLastSpeedometerUpdateAt) < 1.4) return;
+    NSInteger kmh = (loc.speed >= 0.0) ? (NSInteger)lround(loc.speed * 3.6) : 0;
+    if (kmh != gCachedWazeSpeed || (now - gLastSpeedometerUpdateAt) >= 2.5) {
+        gCachedWazeSpeed = kmh;
+        gLastSpeedometerUpdateAt = now;
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|spd=%ld|src=waze_gps", (long)kmh]);
+    }
+}
+
+static void CAHookedWazeLocMgrUpdate(id self, SEL _cmd, id mgr, NSArray<CLLocation *> *locs) {
+    if (gOrigWazeLocMgrIMP) gOrigWazeLocMgrIMP(self, _cmd, mgr, locs);
+    CAHandleWazeLocations(locs);
+}
+
+static void CAHookedLocCtrlUpdate(id self, SEL _cmd, id mgr, NSArray<CLLocation *> *locs) {
+    if (gOrigLocCtrlIMP) gOrigLocCtrlIMP(self, _cmd, mgr, locs);
+    CAHandleWazeLocations(locs);
+}
+
+typedef void (*CASetNextDirIMP)(id, SEL, id, BOOL);
+static CASetNextDirIMP gOrigSetNextDirIMP = NULL;
+
+static void CAHookedSetNextDirection(id self, SEL _cmd, id item, BOOL animated) {
+    if (gOrigSetNextDirIMP) gOrigSetNextDirIMP(self, _cmd, item, animated);
+    if (!item) {
+        CASendUDPToSpringBoard(@"WAZE|nav=0|trn=0|dst=-1|src=waze");
+        return;
+    }
+    NSString *imgName = @"";
+    NSString *dirName = @"";
+    SEL imgSel = NSSelectorFromString(@"imageName");
+    SEL nameSel = NSSelectorFromString(@"name");
+    if ([item respondsToSelector:imgSel]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(item, imgSel);
+        if ([v isKindOfClass:[NSString class]]) imgName = v;
+    }
+    if ([item respondsToSelector:nameSel]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(item, nameSel);
+        if ([v isKindOfClass:[NSString class]]) dirName = v;
+    }
+    CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|nav=1|trn=%@|st=%@|src=waze",
+                            CASanitizeField(imgName), CASanitizeField(dirName)]);
+}
+
+typedef void (*CASetStreetIMP)(id, SEL, id, BOOL);
+static CASetStreetIMP gOrigSetStreetIMP = NULL;
+
+static void CAHookedSetStreetName(id self, SEL _cmd, id streetName, BOOL hov) {
+    if (gOrigSetStreetIMP) gOrigSetStreetIMP(self, _cmd, streetName, hov);
+    if ([streetName isKindOfClass:[NSString class]] && [(NSString *)streetName length] > 0) {
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|st=%@|src=waze", CASanitizeField(streetName)]);
+    }
+}
+
+typedef id (*CAZeroArgObjIMP)(id, SEL);
+static CAZeroArgObjIMP gOrigCurrentNavDataIMP = NULL;
+
+static id CAHookedCurrentNavUpdateData(id self, SEL _cmd) {
+    id data = gOrigCurrentNavDataIMP ? gOrigCurrentNavDataIMP(self, _cmd) : nil;
+    if (!data) return nil;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ((now - gLastNavPollSentAt) < 0.75) return data;
+    gLastNavPollSentAt = now;
+
+    SEL distSel = NSSelectorFromString(@"distanceToTurn");
+    if ([data respondsToSelector:distSel]) {
+        NSInteger dist = ((NSInteger (*)(id, SEL))objc_msgSend)(data, distSel);
+        NSString *street = @"";
+        SEL sbSel = NSSelectorFromString(@"streetDataBridge");
+        SEL snSel = NSSelectorFromString(@"streetName");
+        if ([data respondsToSelector:sbSel]) {
+            id sb = ((id (*)(id, SEL))objc_msgSend)(data, sbSel);
+            if (sb && [sb respondsToSelector:snSel]) {
+                id sn = ((id (*)(id, SEL))objc_msgSend)(sb, snSel);
+                if ([sn isKindOfClass:[NSString class]]) street = sn;
+            }
+        }
+        if (street.length) {
+            CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|nav=1|dst=%ld|st=%@|src=waze",
+                                    (long)dist, CASanitizeField(street)]);
+        } else {
+            CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|nav=1|dst=%ld|src=waze", (long)dist]);
+        }
+    }
+    return data;
+}
+
+static CAZeroArgObjIMP gOrigAlertIconNameIMP = NULL;
+
+static id CAHookedAlertIconName(id self, SEL _cmd) {
+    id icon = gOrigAlertIconNameIMP ? gOrigAlertIconNameIMP(self, _cmd) : nil;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ((now - gLastAlertSentAt) < 0.8) return icon;
+
+    NSString *title = @"";
+    SEL cpTitleSel = NSSelectorFromString(@"carplayTitle");
+    SEL titleSel = NSSelectorFromString(@"title");
+    if ([self respondsToSelector:cpTitleSel]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(self, cpTitleSel);
+        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) title = v;
+    }
+    if (!title.length && [self respondsToSelector:titleSel]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(self, titleSel);
+        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) title = v;
+    }
+    if (!title.length && [icon isKindOfClass:[NSString class]]) {
+        title = icon;
+    }
+    if (title.length) {
+        gLastAlertSentAt = now;
+        NSInteger dist = -1;
+        SEL distSel = NSSelectorFromString(@"distanceMeters");
+        if ([self respondsToSelector:distSel]) {
+            dist = ((NSInteger (*)(id, SEL))objc_msgSend)(self, distSel);
+        }
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|alr=%@|alrD=%ld|src=waze",
+                                CASanitizeField(title), (long)dist]);
+    }
+    return icon;
+}
+
+static BOOL CAChainMethodSafely(const char *clsName, const char *selName, const char *expectedPrefix, IMP replacement, IMP *outOrig) {
+    Class cls = objc_getClass(clsName);
+    if (!cls) return NO;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    const char *enc = method_getTypeEncoding(m);
+    if (expectedPrefix && enc && strncmp(enc, expectedPrefix, strlen(expectedPrefix)) != 0) {
+        CALogWarn(@"WAZE", @"Skipped hook [%s %s]: ABI encoding '%s' did not match expected '%s'",
+                  clsName, selName, enc, expectedPrefix);
+        return NO;
+    }
+    IMP prev = method_setImplementation(m, replacement);
+    if (outOrig) *outOrig = prev;
+    return (prev != NULL);
+}
+
+static void CAInstallWazeModCompatibleHooks(void) {
+    // Delay 1.5s on main queue so embedded WazeMod.framework finishes its own _install first, then we chain cleanly!
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // Also pre-seed WazeMod.hud.host to localhost:49722/hlp ONLY if user has not set a custom Wi-Fi HUD IP
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSString *existingHud = [ud stringForKey:@"WazeMod.hud.host"];
+        if (!existingHud.length) {
+            [ud setObject:@"127.0.0.1:49722/hlp" forKey:@"WazeMod.hud.host"];
+        }
+
+        BOOL okSpd = CAChainMethodSafely("SpeedometerVC",
+                                         "speedometerDidUpdateWithCurrentSpeed:allowedSpeed:units:alertOffset:alertOffsetFixed:debugLimit:",
+                                         "v56@0:8q16q24@32q40B48B52",
+                                         (IMP)CAHookedSpeedometerUpdate,
+                                         (IMP *)&gOrigSpeedometerIMP);
+
+        BOOL okLoc1 = CAChainMethodSafely("WazeLocationManager",
+                                          "locationManager:didUpdateLocations:",
+                                          "v32@0:8@16@24",
+                                          (IMP)CAHookedWazeLocMgrUpdate,
+                                          (IMP *)&gOrigWazeLocMgrIMP);
+
+        BOOL okLoc2 = CAChainMethodSafely("LocationController",
+                                          "locationManager:didUpdateLocations:",
+                                          "v32@0:8@16@24",
+                                          (IMP)CAHookedLocCtrlUpdate,
+                                          (IMP *)&gOrigLocCtrlIMP);
+
+        BOOL okDir = CAChainMethodSafely("DirectionsViewController",
+                                         "setNextDirection:animated:",
+                                         "v",
+                                         (IMP)CAHookedSetNextDirection,
+                                         (IMP *)&gOrigSetNextDirIMP);
+
+        BOOL okStr = CAChainMethodSafely("CurrentStreetSignVC",
+                                         "setStreetName:hov:",
+                                         "v",
+                                         (IMP)CAHookedSetStreetName,
+                                         (IMP *)&gOrigSetStreetIMP);
+
+        BOOL okNav = CAChainMethodSafely("NavigationStateProviderBridge",
+                                         "currentNavigationUpdateData",
+                                         "@16@0:8",
+                                         (IMP)CAHookedCurrentNavUpdateData,
+                                         (IMP *)&gOrigCurrentNavDataIMP);
+
+        BOOL okAlr = CAChainMethodSafely("_TtC77third_party_waze_client_ios_modules_WazeCommonCodeAlerts_WazeCommonCodeAlerts29CommonCodeAlertDescriptorData",
+                                         "iconName",
+                                         "@16@0:8",
+                                         (IMP)CAHookedAlertIconName,
+                                         (IMP *)&gOrigAlertIconNameIMP);
+
+        CALogInfo(@"WAZE", @"Chained Waze v5.23.0 + WazeMod hooks: Speedometer=%d LocMgr=%d/%d Directions=%d Street=%d NavBridge=%d Alerts=%d",
+                  okSpd, okLoc1, okLoc2, okDir, okStr, okNav, okAlr);
+        CASendUDPToSpringBoard(@"WAZE|spd=0|src=waze_ready");
+    });
 }
 
 %group BridgedClientHooks
@@ -48,7 +384,7 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindow:(UIWindow *)window {
     UIInterfaceOrientationMask orig = %orig;
-    if ([CAPrefs shared].enabled) {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
         return (orig | UIInterfaceOrientationMaskAllButUpsideDown);
     }
     return orig;
@@ -56,17 +392,25 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
 
 %end
 
-#pragma mark - AVAudioSession Coexistence (YouTube Video + Google Maps Voice Ducking)
+#pragma mark - AVAudioSession Coexistence (YouTube Video + Waze Mod Vietnamese Voice Ducking)
 
 %hook AVAudioSession
 
 - (BOOL)setCategory:(AVAudioSessionCategory)category error:(NSError **)outError {
-    if ([CAPrefs shared].enabled && [CAPrefs shared].audioMixEnabled) {
+    if (gIsBridgedClient && [CAPrefs shared].enabled && [CAPrefs shared].audioMixEnabled) {
         NSString *adjCat = category;
         AVAudioSessionCategoryOptions opts = 0;
         CAAdjustAudioCategoryAndOptions(&adjCat, &opts);
         if (opts != 0) {
-            return [self setCategory:adjCat withOptions:opts error:outError];
+            NSError *localErr = nil;
+            BOOL ok = [self setCategory:adjCat withOptions:opts error:&localErr];
+            if (!ok && localErr) {
+                CALogWarn(@"AUDIO", @"AVAudioSession setCategory(%@, opts=%lu) failed: %@ — retrying stock category",
+                          adjCat, (unsigned long)opts, localErr);
+                return %orig(category, outError);
+            }
+            if (outError) *outError = localErr;
+            return ok;
         }
     }
     return %orig;
@@ -78,7 +422,15 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
     NSString *adjCat = category;
     AVAudioSessionCategoryOptions adjOpts = options;
     CAAdjustAudioCategoryAndOptions(&adjCat, &adjOpts);
-    return %orig(adjCat, adjOpts, outError);
+    NSError *localErr = nil;
+    BOOL ok = %orig(adjCat, adjOpts, &localErr);
+    if (!ok && adjOpts != options) {
+        CALogWarn(@"AUDIO", @"AVAudioSession setCategory:withOptions:(%@, %lu) failed (%@) — falling back to original options",
+                  adjCat, (unsigned long)adjOpts, localErr);
+        return %orig(category, options, outError);
+    }
+    if (outError) *outError = localErr;
+    return ok;
 }
 
 - (BOOL)setCategory:(AVAudioSessionCategory)category
@@ -88,7 +440,15 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
     NSString *adjCat = category;
     AVAudioSessionCategoryOptions adjOpts = options;
     CAAdjustAudioCategoryAndOptions(&adjCat, &adjOpts);
-    return %orig(adjCat, mode, adjOpts, outError);
+    NSError *localErr = nil;
+    BOOL ok = %orig(adjCat, mode, adjOpts, &localErr);
+    if (!ok && adjOpts != options) {
+        CALogWarn(@"AUDIO", @"AVAudioSession setCategory:mode:options:(%@, %@, %lu) failed (%@) — falling back",
+                  adjCat, mode, (unsigned long)adjOpts, localErr);
+        return %orig(category, mode, options, outError);
+    }
+    if (outError) *outError = localErr;
+    return ok;
 }
 
 - (BOOL)setCategory:(AVAudioSessionCategory)category
@@ -99,14 +459,20 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
     NSString *adjCat = category;
     AVAudioSessionCategoryOptions adjOpts = options;
     CAAdjustAudioCategoryAndOptions(&adjCat, &adjOpts);
-    return %orig(adjCat, mode, policy, adjOpts, outError);
+    NSError *localErr = nil;
+    BOOL ok = %orig(adjCat, mode, policy, adjOpts, &localErr);
+    if (!ok && adjOpts != options) {
+        CALogWarn(@"AUDIO", @"AVAudioSession setCategory:mode:policy:options: failed (%@) — falling back", localErr);
+        return %orig(category, mode, policy, options, outError);
+    }
+    if (outError) *outError = localErr;
+    return ok;
 }
 
 - (BOOL)setActive:(BOOL)active
       withOptions:(AVAudioSessionSetActiveOptions)options
             error:(NSError **)outError {
-    if (!active && gIsNavigationApp && [CAPrefs shared].enabled && [CAPrefs shared].audioMixEnabled) {
-        // Un-duck background music smoothly once turn-by-turn voice prompt finishes
+    if (!active && gIsNavigationApp && gIsBridgedClient && [CAPrefs shared].enabled && [CAPrefs shared].audioMixEnabled) {
         options |= AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation;
     }
     return %orig(active, options, outError);
@@ -121,15 +487,34 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
         if (!bundleID.length ||
             [bundleID isEqualToString:@"com.apple.springboard"] ||
-            [bundleID hasPrefix:@"com.apple.WebKit"]) {
+            [bundleID isEqualToString:@"com.apple.Preferences"] ||
+            [bundleID hasPrefix:@"com.apple.WebKit"] ||
+            [bundleID hasPrefix:@"com.apple.UIKit"]) {
             return;
         }
-        if (![[CAPrefs shared] enabled] || ![[CAPrefs shared] isAppBridged:bundleID]) {
-            return;
+
+        CAPrefs *prefs = [CAPrefs shared];
+        // If prefs plist IS readable on disk (unsandboxed app) and explicitly disabled/unbridged, respect immediately.
+        // If unreadable due to App Sandbox, assume bridged initially and sync authoritative flags from SpringBoard via UDP!
+        if (prefs.prefsFileReadableOnDisk) {
+            if (!prefs.enabled || ![prefs isAppBridged:bundleID]) {
+                return;
+            }
         }
+
         gIsBridgedClient = YES;
         gIsNavigationApp = CAIsNavigationBundleID(bundleID);
-        CALog(@"CarAirClient activated in %@ (isNavigationApp=%d)", bundleID, gIsNavigationApp);
+        gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
+
+        CALogInstallCrashAndMemoryMonitors(bundleID);
+        CALogInfo(@"CLIENT", @"CarAirClient v1.1.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
+                  bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
+
         %init(BridgedClientHooks);
+        CASyncPrefsOverUDPAsync(bundleID);
+
+        if (gIsWazeApp) {
+            CAInstallWazeModCompatibleHooks();
+        }
     }
 }

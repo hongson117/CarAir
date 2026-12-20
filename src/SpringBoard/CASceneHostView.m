@@ -133,7 +133,7 @@
 
         [strongSelf.spinner stopAnimating];
         if (!scene || error) {
-            CALog(@"CASceneHostView failed to acquire scene for %@: %@", bundleID, error);
+            CALogError(@"SCENE", @"CASceneHostView failed to acquire scene for %@: %@", bundleID, error);
             strongSelf.statusLabel.text = [NSString stringWithFormat:@"Không mở được %@\n%@", appName, error.localizedDescription ?: @""];
             strongSelf.retryButton.hidden = NO;
             return;
@@ -150,7 +150,7 @@
     UIScenePresentationManager *pm = [scene respondsToSelector:@selector(uiPresentationManager)]
         ? [scene uiPresentationManager] : nil;
     if (!pm) {
-        CALog(@"Scene %@ has nil uiPresentationManager", scene.identifier);
+        CALogError(@"SCENE", @"Scene %@ has nil uiPresentationManager", scene.identifier);
         self.statusLabel.text = @"Không lấy được Scene Presenter";
         self.retryButton.hidden = NO;
         return;
@@ -166,7 +166,7 @@
     }
 
     if (!pres) {
-        CALog(@"createPresenter returned nil for %@", scene.identifier);
+        CALogError(@"SCENE", @"createPresenter returned nil for %@", scene.identifier);
         self.statusLabel.text = @"Presenter bận, chạm để thử lại";
         self.retryButton.hidden = NO;
         return;
@@ -208,8 +208,8 @@
         }
     }];
 
-    CALog(@"Attached presenter %@ to scene %@ (bounds=%@)",
-          presID, scene.identifier, NSStringFromCGRect(self.bounds));
+    CALogInfo(@"SCENE", @"Attached presenter %@ to scene %@ (paneBounds=%@)",
+              presID, scene.identifier, NSStringFromCGRect(self.bounds));
 }
 
 - (void)layoutSubviews {
@@ -259,7 +259,7 @@
             [[CAAppLauncher shared] applyHostedOverrideIfNeededForScene:sc mutableSettings:s];
         }];
     } @catch (NSException *e) {
-        CALog(@"updateSettingsWithBlock(%@) exception: %@", sc.identifier, e);
+        CALogError(@"SCENE", @"updateSettingsWithBlock(%@) exception: %@", sc.identifier, e);
     }
 }
 

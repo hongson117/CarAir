@@ -39,6 +39,16 @@
     return YES;
 }
 
+- (NSString *)preferredMapBundleID {
+    NSString *prefRight = [CAPrefs shared].rightBundleID;
+    if (prefRight.length && [[CAAppLauncher shared] isAppInstalled:prefRight]) {
+        return prefRight;
+    }
+    if ([[CAAppLauncher shared] isAppInstalled:@"com.waze.iphone"]) return @"com.waze.iphone";
+    if ([[CAAppLauncher shared] isAppInstalled:@"com.google.Maps"]) return @"com.google.Maps";
+    return @"com.apple.Maps";
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:1.0];
@@ -46,7 +56,7 @@
 
     _splitRatio = [CAPrefs shared].splitRatio;
     _leftBundleID = [CAPrefs shared].leftBundleID;
-    _rightBundleID = [CAPrefs shared].rightBundleID;
+    _rightBundleID = [self preferredMapBundleID];
 
     [self buildHomeGridUI];
     [self buildScenePanesUI];
@@ -77,16 +87,23 @@
     }
 }
 
-#pragma mark - Home Grid (Full CarBridge App Launcher)
+#pragma mark - Home Grid (Full CarBridge App Launcher with 3D CarAir Logo)
 
 - (void)buildHomeGridUI {
     _homeGridContainer = [[UIView alloc] initWithFrame:self.view.bounds];
     _homeGridContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _homeGridContainer.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.10 alpha:1.0];
 
+    UIImageView *brandLogo = [[UIImageView alloc] init];
+    brandLogo.image = [[CAAppLauncher shared] carAirBrandIcon];
+    brandLogo.contentMode = UIViewContentModeScaleAspectFit;
+    brandLogo.layer.cornerRadius = 9.0;
+    brandLogo.clipsToBounds = YES;
+    brandLogo.translatesAutoresizingMaskIntoConstraints = NO;
+
     UIButton *quickSplitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     quickSplitBtn.tag = 9001;
-    [quickSplitBtn setTitle:@"◫  Chia Đôi Nhanh: YouTube + Google Maps" forState:UIControlStateNormal];
+    [quickSplitBtn setTitle:@"◫  Chia Đôi Nhanh: YouTube + Waze" forState:UIControlStateNormal];
     [quickSplitBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     quickSplitBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     quickSplitBtn.backgroundColor = [UIColor colorWithRed:0.11 green:0.64 blue:0.36 alpha:0.95];
@@ -100,13 +117,19 @@
     _homeGridScroll.alwaysBounceVertical = YES;
     _homeGridScroll.translatesAutoresizingMaskIntoConstraints = NO;
 
+    [_homeGridContainer addSubview:brandLogo];
     [_homeGridContainer addSubview:quickSplitBtn];
     [_homeGridContainer addSubview:_homeGridScroll];
     [self.view addSubview:_homeGridContainer];
 
     [NSLayoutConstraint activateConstraints:@[
+        [brandLogo.topAnchor constraintEqualToAnchor:_homeGridContainer.topAnchor constant:12],
+        [brandLogo.leadingAnchor constraintEqualToAnchor:_homeGridContainer.leadingAnchor constant:16],
+        [brandLogo.widthAnchor constraintEqualToConstant:38],
+        [brandLogo.heightAnchor constraintEqualToConstant:38],
+
         [quickSplitBtn.topAnchor constraintEqualToAnchor:_homeGridContainer.topAnchor constant:12],
-        [quickSplitBtn.leadingAnchor constraintEqualToAnchor:_homeGridContainer.leadingAnchor constant:16],
+        [quickSplitBtn.leadingAnchor constraintEqualToAnchor:brandLogo.trailingAnchor constant:10],
         [quickSplitBtn.trailingAnchor constraintEqualToAnchor:_homeGridContainer.trailingAnchor constant:-16],
         [quickSplitBtn.heightAnchor constraintEqualToConstant:38],
 
@@ -126,7 +149,7 @@
     }
 
     NSString *leftName = [[CAAppLauncher shared] displayNameForBundleID:[CAPrefs shared].leftBundleID];
-    NSString *rightName = [[CAAppLauncher shared] displayNameForBundleID:[CAPrefs shared].rightBundleID];
+    NSString *rightName = [[CAAppLauncher shared] displayNameForBundleID:[self preferredMapBundleID]];
     UIButton *quickBtn = [self.homeGridContainer viewWithTag:9001];
     if ([quickBtn isKindOfClass:[UIButton class]]) {
         [quickBtn setTitle:[NSString stringWithFormat:@"◫  Chia Đôi Nhanh: %@ + %@", leftName, rightName]
@@ -172,7 +195,7 @@
 }
 
 - (void)handleQuickSplitTapped {
-    [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[CAPrefs shared].rightBundleID];
+    [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[self preferredMapBundleID]];
 }
 
 - (void)handleHomeAppTileTapped:(UIControl *)sender {
@@ -312,7 +335,6 @@
     if (self.rightPane.hostedScene && ![self.rightPane.bundleID isEqualToString:bundleID]) {
         [self.rightPane teardownHostedSceneAndRestore:YES];
     } else if ([self.rightPane.bundleID isEqualToString:bundleID]) {
-        // Move rightPane into leftPane slot without reloading
         CASceneHostView *tmp = self.leftPane;
         self.leftPane = self.rightPane;
         self.rightPane = tmp;
@@ -330,7 +352,7 @@
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:bundleID];
 
-    CALog(@"Opened single bridged app: %@", bundleID);
+    CALogInfo(@"SPLIT", @"Opened single bridged app: %@", bundleID);
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
     }
@@ -338,9 +360,12 @@
 
 - (void)openSplitScreenWithLeft:(NSString *)leftBundleID right:(NSString *)rightBundleID {
     NSString *lBid = leftBundleID.length ? leftBundleID : [CAPrefs shared].leftBundleID;
-    NSString *rBid = rightBundleID.length ? rightBundleID : [CAPrefs shared].rightBundleID;
+    NSString *rBid = rightBundleID.length ? rightBundleID : [self preferredMapBundleID];
+    if (![[CAAppLauncher shared] isAppInstalled:rBid]) {
+        rBid = [self preferredMapBundleID];
+    }
     if ([lBid isEqualToString:rBid]) {
-        rBid = [lBid isEqualToString:@"com.google.Maps"] ? @"com.google.ios.youtube" : @"com.google.Maps";
+        rBid = [lBid isEqualToString:@"com.google.ios.youtube"] ? [self preferredMapBundleID] : @"com.google.ios.youtube";
     }
 
     [self dismissInlinePicker];
@@ -359,22 +384,45 @@
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:lBid];
-    // Stagger second app cold launch by 0.25s so FBSystemService handles both cleanly without race
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.mode == CAWorkspaceModeSplitScreen) {
             [self.rightPane loadAppWithBundleID:rBid];
         }
     });
 
-    CALog(@"Opened Split-Screen: Left=%@ | Right=%@ (ratio=%.2f)", lBid, rBid, self.splitRatio);
+    CALogInfo(@"SPLIT", @"Opened Split-Screen: Left=%@ | Right=%@ (ratio=%.2f)", lBid, rBid, self.splitRatio);
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
     }
 }
 
+- (void)focusOrSplitWithWazeApp {
+    NSString *wazeBid = [[CAAppLauncher shared] isAppInstalled:@"com.waze.iphone"]
+        ? @"com.waze.iphone" : [self preferredMapBundleID];
+
+    if (self.mode == CAWorkspaceModeHomeGrid) {
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:wazeBid];
+        return;
+    }
+    if (self.mode == CAWorkspaceModeSingleApp) {
+        if ([self.activeSingleBundleID isEqualToString:wazeBid]) {
+            [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:wazeBid];
+        } else {
+            [self openSplitScreenWithLeft:(self.activeSingleBundleID ?: [CAPrefs shared].leftBundleID) right:wazeBid];
+        }
+        return;
+    }
+    // Currently in SplitScreen: if Waze isn't on screen yet, put Waze in right pane; otherwise expand Waze full-screen
+    if (![self.leftBundleID isEqualToString:wazeBid] && ![self.rightBundleID isEqualToString:wazeBid]) {
+        self.rightBundleID = wazeBid;
+        [self.rightPane loadAppWithBundleID:wazeBid];
+    } else {
+        [self openSingleApp:wazeBid];
+    }
+}
+
 - (void)toggleSplitScreen {
     if (self.mode == CAWorkspaceModeSplitScreen) {
-        // Return to single app (left pane)
         if (self.leftBundleID.length) {
             [self openSingleApp:self.leftBundleID];
         } else {
@@ -382,16 +430,16 @@
         }
     } else if (self.mode == CAWorkspaceModeSingleApp && self.activeSingleBundleID.length) {
         NSString *lBid = self.activeSingleBundleID;
-        NSString *rBid = [CAPrefs shared].rightBundleID;
+        NSString *rBid = [self preferredMapBundleID];
         if ([lBid isEqualToString:rBid]) {
             rBid = [CAPrefs shared].leftBundleID;
         }
         if ([lBid isEqualToString:rBid]) {
-            rBid = [lBid isEqualToString:@"com.google.Maps"] ? @"com.google.ios.youtube" : @"com.google.Maps";
+            rBid = @"com.google.ios.youtube";
         }
         [self openSplitScreenWithLeft:lBid right:rBid];
     } else {
-        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[CAPrefs shared].rightBundleID];
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[self preferredMapBundleID]];
     }
 }
 
@@ -408,7 +456,7 @@
     self.rightBundleID = tmpID;
 
     [self layoutWorkspaceAnimated:YES];
-    CALog(@"Swapped Split-Screen panes: Left=%@ <-> Right=%@", self.leftBundleID, self.rightBundleID);
+    CALogInfo(@"SPLIT", @"Swapped Split-Screen panes: Left=%@ <-> Right=%@", self.leftBundleID, self.rightBundleID);
 }
 
 - (void)cycleSplitRatio {
@@ -428,7 +476,7 @@
     self.splitRatio = ratio;
     [[CAPrefs shared] updateValue:@(ratio) forKey:@"splitRatio"];
     [self layoutWorkspaceAnimated:animated];
-    CALog(@"Updated Split-Screen ratio: %.2f", ratio);
+    CALogInfo(@"SPLIT", @"Updated Split-Screen ratio: %.2f", ratio);
 }
 
 - (void)handleDividerPan:(UIPanGestureRecognizer *)pan {

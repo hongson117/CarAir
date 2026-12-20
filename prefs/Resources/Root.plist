@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>CarAir — Cầu Nối Ứng Dụng &amp; Chia Đôi CarPlay</string>
+			<string>Cầu Nối Ứng Dụng Lên CarPlay</string>
 			<key>footerText</key>
-			<string>Đưa mọi ứng dụng iOS lên CarPlay, mở giao diện cảm ứng đầy đủ và chạy song song 2 ứng dụng trên cùng màn hình.</string>
+			<string>Đưa mọi ứng dụng iOS &amp; TrollStore (YouTube, Waze Mod, Google Maps, Zalo...) lên màn hình CarPlay với giao diện cảm ứng đầy đủ.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -46,7 +46,90 @@
 			<key>key</key>
 			<string>forcePhoneModeForNavApps</string>
 			<key>label</key>
-			<string>Ép giao diện cảm ứng đầy đủ (Maps/Zalo)</string>
+			<string>Ép giao diện cảm ứng đầy đủ (Waze Mod/Maps)</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Bong Bóng Nổi Tốc Độ &amp; Waze Mod</string>
+			<key>footerText</key>
+			<string>Hiển thị tốc độ km/h, biển giới hạn tốc độ đỏ, hướng rẽ và cảnh báo camera từ Waze Mod nổi trên mọi màn hình (kể cả khi mở toàn màn YouTube). Chạm đúp vào bong bóng để đổi Ngang ↔ Dọc, kéo để di chuyển, chạm 1 lần để mở nhanh Waze Mod. (Hỗ trợ cả hook trực tiếp và WazeMod HUD Link 127.0.0.1:49722/hlp).</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>wazeBubbleEnabled</string>
+			<key>label</key>
+			<string>Hiện bong bóng nổi tốc độ Waze</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>wazeBubbleStyle</string>
+			<key>validTitles</key>
+			<array>
+				<string>Bong bóng Ngang</string>
+				<string>Bong bóng Dọc (Dock)</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<real>1.0</real>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>wazeBubbleScale</string>
+			<key>validTitles</key>
+			<array>
+				<string>Nhỏ 85%</string>
+				<string>Chuẩn 100%</string>
+				<string>Lớn 115%</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<real>0.85</real>
+				<real>1.0</real>
+				<real>1.15</real>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>wazeKeepAliveBackground</string>
+			<key>label</key>
+			<string>Giữ Waze Mod luôn chạy ngầm &amp; đọc giọng</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Thử Bong bóng Waze ngay (Demo 58/60 km/h)</string>
+			<key>action</key>
+			<string>testWazeBubbleDemo</string>
 		</dict>
 
 		<dict>
@@ -142,7 +225,7 @@
 			<key>key</key>
 			<string>showFloatingDeskButton</string>
 			<key>label</key>
-			<string>Hiện nút nổi "◫ CarAir" trên màn iPhone</string>
+			<string>Hiện nút nổi "CarAir" trên màn iPhone</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -169,7 +252,7 @@
 			<key>key</key>
 			<string>audioMixEnabled</string>
 			<key>label</key>
-			<string>Trộn âm thanh YouTube + Giọng Maps</string>
+			<string>Trộn âm thanh YouTube + Giọng Waze Mod</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -193,20 +276,34 @@
 			<key>key</key>
 			<string>showDiagnosticHUD</string>
 			<key>label</key>
-			<string>Hiện thông số màn hình trên ô tô</string>
+			<string>Hiện thông số khung hình trên ô tô</string>
 		</dict>
 
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Chẩn Đoán &amp; Hệ Thống</string>
+			<string>Chẩn Đoán Lỗi &amp; Hệ Thống</string>
+			<key>footerText</key>
+			<string>Nhật ký CarAir.log thu thập toàn bộ log từ SpringBoard, CarPlay DashBoard, Scene Host, YouTube và Waze Mod qua cầu nối UDP nội bộ, giúp xác định chính xác vị trí lỗi nếu xảy ra khi vận hành trên xe.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>verboseLogging</string>
+			<key>label</key>
+			<string>Ghi log chẩn đoán chi tiết (Đa tiến trình)</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>Xem nhật ký CarAir.log</string>
+			<string>Xem, Lọc &amp; Chia sẻ CarAir.log</string>
 			<key>detail</key>
 			<string>CALogViewerViewController</string>
 			<key>isController</key>
