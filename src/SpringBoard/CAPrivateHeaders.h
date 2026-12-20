@@ -28,6 +28,7 @@ struct SBIconImageInfo {
 @end
 
 @interface LSApplicationProxy : NSObject
++ (instancetype)applicationProxyForIdentifier:(NSString *)identifier;
 @property (nonatomic, readonly) NSString *applicationIdentifier;
 @property (nonatomic, readonly) NSString *applicationType;
 @property (nonatomic, readonly) NSArray<NSString *> *appTags;
@@ -382,6 +383,30 @@ struct SBIconImageInfo {
 - (BOOL)isIconVisible:(id)icon;
 - (NSArray<NSString *> *)hiddenBundleIdentifiers;
 - (void)loadAllIcons;
+@end
+
+@interface DashBoard : UIApplication
+- (id)_newApplicationLibrary;
+@end
+
+@interface DBLeafIconDataSource : NSObject
+- (NSString *)identifier;
+- (UIImage *)icon:(id)icon imageWithInfo:(struct SBIconImageInfo)info;
+@end
+
+@interface SBHIconManager : NSObject
+- (void)iconTapped:(id)iconView;
+@end
+
+@interface DBFocusController : NSObject
+- (void)takeWithPriority:(double)priority
+                  reason:(NSString *)reason
+               forWindow:(UIWindow *)window
+        bundleIdentifier:(NSString *)bundleID
+                     pid:(int)pid
+                   scene:(id)scene
+                 heading:(NSUInteger)heading
+            focusedFrame:(CGRect)frame;
 @end
 
 @interface DBEnvironmentConfiguration : NSObject
