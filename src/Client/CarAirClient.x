@@ -481,6 +481,28 @@ static void CAInstallWazeModCompatibleHooks(void) {
     return orig;
 }
 
+- (UIApplicationState)applicationState {
+    UIApplicationState orig = %orig;
+    // Keep Waze's OpenGL/Metal map CADisplayLink rendering when hosted in Split-Screen even if an alert window
+    // transiently marks the scene ForegroundInactive (never override true Background state for GPU safety!)
+    if (gIsWazeApp && gIsBridgedClient && [CAPrefs shared].enabled && orig == UIApplicationStateInactive) {
+        return UIApplicationStateActive;
+    }
+    return orig;
+}
+
+%end
+
+%hook UIScene
+
+- (UISceneActivationState)activationState {
+    UISceneActivationState orig = %orig;
+    if (gIsWazeApp && gIsBridgedClient && [CAPrefs shared].enabled && orig == UISceneActivationStateForegroundInactive) {
+        return UISceneActivationStateForegroundActive;
+    }
+    return orig;
+}
+
 %end
 
 #pragma mark - AVAudioSession Coexistence (YouTube Video + Waze Mod Vietnamese Voice Ducking)
@@ -604,7 +626,7 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v1.1.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
+        CALogInfo(@"CLIENT", @"CarAirClient v1.1.4 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

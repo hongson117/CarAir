@@ -16,7 +16,7 @@
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
     [[CAIPCBridge shared] start];
-    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
+    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.4 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -42,24 +42,41 @@ interceptUpdateForScene:(FBScene *)scene
 
 %end
 
-// Prevent SpringBoard from spawning a 2nd multi-window UUID UIWindowScene for single-map-engine apps like Waze Mod!
-// Waze's C++ Metal/OpenGL map renderer is a process singleton that binds to ONE UIWindowScene; forcing supportsMultiwindow=NO
-// ensures SpringBoard Home Screen and CarAir always share the exact same single FBScene with live map rendering.
-%hook SBApplicationInfo
+%hook FBSceneWorkspace
 
-- (BOOL)supportsMultiwindow {
-    if ([CAPrefs shared].enabled && [CAPrefs shared].forcePhoneModeForNavApps) {
-        NSString *bid = [self respondsToSelector:@selector(bundleIdentifier)] ? [self bundleIdentifier] : nil;
-        if ([bid isEqualToString:@"com.waze.iphone"] || [bid.lowercaseString containsString:@"waze"]) {
-            return NO;
+// Verified Build 20H364 signature: [v48@0:8@16@24@32@?40]
+// Every FBScene update path (updateSettings*, performUpdate*, UIApplicationSceneDeactivationManager) funnels here!
+- (void)scene:(FBScene *)scene
+handleUpdateToSettings:(FBSSceneSettings *)settings
+withTransitionContext:(id)context
+   completion:(id)completion {
+    if ([CAPrefs shared].enabled && scene && settings && [[CAAppLauncher shared] isSceneActivelyHosted:scene]) {
+        id mut = [settings mutableCopy];
+        if ([mut isKindOfClass:%c(UIMutableApplicationSceneSettings)]) {
+            [[CAAppLauncher shared] applyHostedOverrideIfNeededForScene:scene mutableSettings:mut];
+            %orig(scene, [mut copy], context, completion);
+            return;
         }
     }
-    return %orig;
+    %orig;
 }
 
 %end
 
 %hook FBScene
+
+- (void)updateSettings:(FBSSceneSettings *)settings
+ withTransitionContext:(id)context {
+    if ([CAPrefs shared].enabled && settings && [[CAAppLauncher shared] isSceneActivelyHosted:self]) {
+        id mut = [settings mutableCopy];
+        if ([mut isKindOfClass:%c(UIMutableApplicationSceneSettings)]) {
+            [[CAAppLauncher shared] applyHostedOverrideIfNeededForScene:self mutableSettings:mut];
+            %orig(mut, context);
+            return;
+        }
+    }
+    %orig;
+}
 
 - (void)updateSettings:(FBSSceneSettings *)settings
  withTransitionContext:(id)context
@@ -336,7 +353,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
         CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALogInfo(@"BOOT", @"CarAirSB v1.1.0 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
+        CALogInfo(@"BOOT", @"CarAirSB v1.1.4 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
         %init;
     }
 }
