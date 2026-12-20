@@ -165,6 +165,8 @@
 - (id<UIScenePresenter>)createPresenterWithIdentifier:(NSString *)identifier priority:(NSInteger)priority;
 @end
 
+@class FBScene;
+
 @protocol FBSceneCreating <NSObject>
 - (void)setIdentifier:(NSString *)identifier;
 - (void)setClientIdentity:(FBSSceneClientIdentity *)clientIdentity;
