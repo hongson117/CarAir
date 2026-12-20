@@ -193,9 +193,9 @@
     BOOL vertical = ([CAPrefs shared].wazeBubbleStyle == 1);
     BOOL hasExtra = [self hasActiveNavOrAlertSection];
     if (vertical) {
-        return CGSizeMake(56.0, hasExtra ? 138.0 : 106.0);
+        return CGSizeMake(54.0, hasExtra ? 118.0 : 96.0);
     } else {
-        return CGSizeMake(hasExtra ? 228.0 : 134.0, 50.0);
+        return CGSizeMake(hasExtra ? 224.0 : 132.0, 48.0);
     }
 }
 
@@ -283,12 +283,18 @@
     self.tintOverlay.frame = b;
 
     if (vertical) {
-        // Vertical Dock Pill (56 x 106..138)
-        self.limitSignOuter.frame = CGRectMake((b.size.width - 38.0) * 0.5, 8.0, 38.0, 38.0);
-        self.liveDot.frame = CGRectMake(b.size.width - 12.0, 8.0, 6.0, 6.0);
-        self.speedValueLabel.frame = CGRectMake(2.0, 49.0, b.size.width - 4.0, 26.0);
+        // Vertical Dock Pill (54 x 96..118 — fits neatly between Dock quick icons and Split button)
+        self.limitSignOuter.frame = CGRectMake((b.size.width - 34.0) * 0.5, 5.0, 34.0, 34.0);
+        self.limitSignOuter.layer.cornerRadius = 17.0;
+        self.limitSignInner.frame = CGRectMake(3.8, 3.8, 26.4, 26.4);
+        self.limitSignInner.layer.cornerRadius = 13.2;
+        self.limitLabel.frame = self.limitSignInner.bounds;
+
+        self.liveDot.frame = CGRectMake(b.size.width - 11.0, 6.0, 5.5, 5.5);
+        self.speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:20.5 weight:UIFontWeightHeavy];
+        self.speedValueLabel.frame = CGRectMake(2.0, 41.0, b.size.width - 4.0, 23.0);
         self.speedUnitLabel.text = @"km/h";
-        self.speedUnitLabel.frame = CGRectMake(2.0, 74.0, b.size.width - 4.0, 13.0);
+        self.speedUnitLabel.frame = CGRectMake(2.0, 63.0, b.size.width - 4.0, 12.0);
 
         self.navDivider.hidden = !hasExtra;
         self.navSymbolLabel.hidden = !hasExtra;
@@ -296,20 +302,26 @@
         self.navSubLabel.hidden = YES;
 
         if (hasExtra) {
-            self.navDivider.frame = CGRectMake(10.0, 92.0, b.size.width - 20.0, 1.0);
-            self.navSymbolLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightBlack];
-            self.navSymbolLabel.frame = CGRectMake(2.0, 95.0, b.size.width - 4.0, 19.0);
+            self.navDivider.frame = CGRectMake(10.0, 78.0, b.size.width - 20.0, 1.0);
+            self.navSymbolLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightBlack];
+            self.navSymbolLabel.frame = CGRectMake(2.0, 80.0, b.size.width - 4.0, 17.0);
             self.navDetailLabel.textAlignment = NSTextAlignmentCenter;
-            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
-            self.navDetailLabel.frame = CGRectMake(2.0, 114.0, b.size.width - 4.0, 15.0);
+            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightBold];
+            self.navDetailLabel.frame = CGRectMake(2.0, 97.0, b.size.width - 4.0, 14.0);
         }
     } else {
-        // Horizontal Glass Pill (134..228 x 50)
-        self.limitSignOuter.frame = CGRectMake(7.0, (b.size.height - 38.0) * 0.5, 38.0, 38.0);
-        self.speedValueLabel.frame = CGRectMake(48.0, 4.0, 68.0, 27.0);
+        // Horizontal Glass Pill (132..224 x 48)
+        self.limitSignOuter.frame = CGRectMake(6.0, (b.size.height - 36.0) * 0.5, 36.0, 36.0);
+        self.limitSignOuter.layer.cornerRadius = 18.0;
+        self.limitSignInner.frame = CGRectMake(4.0, 4.0, 28.0, 28.0);
+        self.limitSignInner.layer.cornerRadius = 14.0;
+        self.limitLabel.frame = self.limitSignInner.bounds;
+
+        self.speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:23.0 weight:UIFontWeightHeavy];
+        self.speedValueLabel.frame = CGRectMake(46.0, 3.0, 68.0, 26.0);
         self.speedUnitLabel.text = @"km/h • WAZE";
-        self.speedUnitLabel.frame = CGRectMake(47.0, 31.0, 72.0, 13.0);
-        self.liveDot.frame = CGRectMake(116.0, 9.0, 6.0, 6.0);
+        self.speedUnitLabel.frame = CGRectMake(45.0, 29.0, 72.0, 13.0);
+        self.liveDot.frame = CGRectMake(114.0, 8.0, 6.0, 6.0);
 
         self.navDivider.hidden = !hasExtra;
         self.navSymbolLabel.hidden = !hasExtra;
@@ -317,13 +329,13 @@
         self.navSubLabel.hidden = !hasExtra;
 
         if (hasExtra) {
-            self.navDivider.frame = CGRectMake(126.0, 9.0, 1.0, b.size.height - 18.0);
-            self.navSymbolLabel.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBlack];
-            self.navSymbolLabel.frame = CGRectMake(130.0, 6.0, 24.0, 24.0);
+            self.navDivider.frame = CGRectMake(124.0, 9.0, 1.0, b.size.height - 18.0);
+            self.navSymbolLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBlack];
+            self.navSymbolLabel.frame = CGRectMake(128.0, 5.0, 24.0, 23.0);
             self.navDetailLabel.textAlignment = NSTextAlignmentLeft;
-            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBold];
-            self.navDetailLabel.frame = CGRectMake(155.0, 7.0, b.size.width - 163.0, 17.0);
-            self.navSubLabel.frame = CGRectMake(132.0, 27.0, b.size.width - 140.0, 15.0);
+            self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightBold];
+            self.navDetailLabel.frame = CGRectMake(153.0, 6.0, b.size.width - 161.0, 17.0);
+            self.navSubLabel.frame = CGRectMake(130.0, 26.0, b.size.width - 138.0, 15.0);
         }
     }
 }
@@ -347,12 +359,12 @@
                                    prefs.wazeBubbleNormY * sv.size.height);
     } else {
         if (prefs.wazeBubbleStyle == 1) {
-            // Vertical style defaults right onto the CarPlay Dock upper area (matching reference video!)
+            // Vertical style fits right inside the CarPlay Dock slot between quick icons (y=140) and Split button (y=266)
             CGFloat dockX = self.dockOnRightEdge ? (sv.size.width - 29.0) : 29.0;
-            targetCenter = CGPointMake(dockX, MIN(sv.size.height * 0.44, 185.0));
+            targetCenter = CGPointMake(dockX, MIN(MAX(sv.size.height * 0.49, 198.0), 210.0));
         } else {
-            // Horizontal pill defaults to top-center of content area (out of the way of map center & YouTube controls)
-            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.5, 32.0);
+            // Horizontal pill defaults to top of the right map pane (clear of YouTube header & search icons)
+            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.72, 30.0);
         }
     }
 

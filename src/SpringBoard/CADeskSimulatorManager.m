@@ -164,7 +164,7 @@
         rootVC.view.backgroundColor = [UIColor clearColor];
         self.floatingPillWindow.rootViewController = rootVC;
 
-        UIControl *pill = [[UIControl alloc] initWithFrame:CGRectMake(screenBounds.size.width - 104.0, 118.0, 96.0, 36.0)];
+        UIControl *pill = [[UIControl alloc] initWithFrame:CGRectMake(screenBounds.size.width - 106.0, screenBounds.size.height - 96.0, 96.0, 36.0)];
         pill.backgroundColor = [UIColor colorWithRed:0.07 green:0.16 blue:0.14 alpha:0.94];
         pill.layer.cornerRadius = 18.0;
         pill.layer.borderWidth = 1.2;
