@@ -226,11 +226,12 @@
     CGFloat scale = [CAPrefs shared].contentScale;
     if (scale < 0.65 || scale > 1.15) scale = 0.85;
 
-    // Never allow logical scene width below 375pt (standard iPhone width) when user drags split ratio to 60:40 or 70:30,
-    // so OpenGL/Metal map engines (Waze Mod, Google Maps) and mobile UIKit layouts never collapse or drop viewports!
-    CGFloat maxAllowedScaleForMinWidth = b.size.width / 375.0;
-    CGFloat effScale = MIN(scale, maxAllowedScaleForMinWidth);
-    if (effScale < 0.40) effScale = 0.40;
+    // Enforce >=375x460pt minimum logical phone viewport across all split ratios (60:40, 70:30) and compact/ultrawide
+    // Wireless CarPlay head-units (e.g. 800x480, 1280x720@2x = 640x360pt, 1280x480 ultrawide) so Waze Mod & YouTube never collapse!
+    CGFloat maxScaleW = b.size.width / 375.0;
+    CGFloat maxScaleH = b.size.height / 460.0;
+    CGFloat effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
+    if (effScale < 0.36) effScale = 0.36;
 
     CGFloat logicalW = round(b.size.width / effScale);
     CGFloat logicalH = round(b.size.height / effScale);

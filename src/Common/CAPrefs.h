@@ -11,6 +11,7 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, readonly) BOOL showFloatingDeskButton;
 @property (nonatomic, readonly) BOOL audioMixEnabled;
 @property (nonatomic, readonly) BOOL keepAliveWhenLocked;
+@property (nonatomic, readonly) BOOL wirelessAutoResume;
 @property (nonatomic, readonly) BOOL forcePhoneModeForNavApps;
 @property (nonatomic, readonly) BOOL showDiagnosticHUD;
 @property (nonatomic, readonly) BOOL verboseLogging;
@@ -36,6 +37,6 @@ extern NSString * const kCAPrefsChangedNotification;
 - (BOOL)isAppBridged:(NSString *)bundleID;
 - (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged;
 - (void)updateValue:(id)value forKey:(NSString *)key;
-- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix verbose:(BOOL)verbose;
+- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose;
 
 @end

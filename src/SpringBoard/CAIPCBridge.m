@@ -223,10 +223,11 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         NSString *bid = [msg substringFromIndex:7];
         CAPrefs *prefs = [CAPrefs shared];
         BOOL bridged = [prefs isAppBridged:bid];
-        NSString *reply = [NSString stringWithFormat:@"PREFS!|enabled=%d|audioMix=%d|bridged=%d|verbose=%d",
+        NSString *reply = [NSString stringWithFormat:@"PREFS!|enabled=%d|audioMix=%d|bridged=%d|forcePhone=%d|verbose=%d",
                            prefs.enabled ? 1 : 0,
                            prefs.audioMixEnabled ? 1 : 0,
                            bridged ? 1 : 0,
+                           prefs.forcePhoneModeForNavApps ? 1 : 0,
                            prefs.verboseLogging ? 1 : 0];
         NSData *outData = [reply dataUsingEncoding:NSUTF8StringEncoding];
         if (peer && self.udpFD >= 0) {

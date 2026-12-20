@@ -77,17 +77,18 @@ static void CASyncPrefsOverUDPAsync(NSString *bundleID) {
         NSString *resp = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
         if (![resp hasPrefix:@"PREFS!|"]) return;
 
-        BOOL enabled = YES, audioMix = YES, bridged = YES, verbose = YES;
+        BOOL enabled = YES, audioMix = YES, bridged = YES, forcePhone = YES, verbose = YES;
         for (NSString *part in [[resp substringFromIndex:7] componentsSeparatedByString:@"|"]) {
             if ([part hasPrefix:@"enabled="]) enabled = [[part substringFromIndex:8] boolValue];
             else if ([part hasPrefix:@"audioMix="]) audioMix = [[part substringFromIndex:9] boolValue];
             else if ([part hasPrefix:@"bridged="]) bridged = [[part substringFromIndex:8] boolValue];
+            else if ([part hasPrefix:@"forcePhone="]) forcePhone = [[part substringFromIndex:11] boolValue];
             else if ([part hasPrefix:@"verbose="]) verbose = [[part substringFromIndex:8] boolValue];
         }
         gIsBridgedClient = bridged;
-        [[CAPrefs shared] applyRemoteSyncEnabled:enabled audioMix:audioMix verbose:verbose];
-        CALogInfo(@"IPC", @"Synced client prefs from SpringBoard: enabled=%d bridged=%d audioMix=%d isWaze=%d",
-                  enabled, bridged, audioMix, gIsWazeApp);
+        [[CAPrefs shared] applyRemoteSyncEnabled:enabled audioMix:audioMix forcePhone:forcePhone verbose:verbose];
+        CALogInfo(@"IPC", @"Synced client prefs from SpringBoard: enabled=%d bridged=%d audioMix=%d forcePhone=%d isWaze=%d",
+                  enabled, bridged, audioMix, forcePhone, gIsWazeApp);
     });
 }
 
@@ -505,6 +506,87 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end
 
+#pragma mark - Wireless CarPlay AirPlay 2 Video Hijack & Screen-Capture Blank Prevention
+
+// Wireless CarPlay runs over AirPlay 2 Wi-Fi! Without blocking allowsExternalPlayback, AVPlayer (YouTube, Safari,
+// VidHub, SenPlayer, iSTB) detects the active AirPlay route and replaces the video pane with "Connected to AirPlay"!
+%hook AVPlayer
+
+- (BOOL)allowsExternalPlayback {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setAllowsExternalPlayback:(BOOL)allows {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        %orig(NO);
+        return;
+    }
+    %orig(allows);
+}
+
+- (BOOL)usesExternalPlaybackWhileExternalScreenIsActive {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setUsesExternalPlaybackWhileExternalScreenIsActive:(BOOL)uses {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        %orig(NO);
+        return;
+    }
+    %orig(uses);
+}
+
+- (BOOL)isExternalPlaybackActive {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+// Wireless CarPlay encodes the display via AirPlay H.264, which sets UIScreen.isCaptured = YES and exposes
+// a secondary CarPlay UIScreen in +[UIScreen screens]. Mask both inside bridged phone-UI apps so video players
+// (YouTube, Safari, VidHub, SenPlayer, iSTB) and Waze Mod never switch into "External Display / CarPlay Active" lockout.
+%hook UIScreen
+
++ (NSArray<UIScreen *> *)screens {
+    NSArray<UIScreen *> *orig = %orig;
+    if (gIsBridgedClient && [CAPrefs shared].enabled && orig.count > 1) {
+        if (!gIsNavigationApp || [CAPrefs shared].forcePhoneModeForNavApps) {
+            UIScreen *main = [UIScreen mainScreen];
+            if (main) {
+                return @[main];
+            }
+        }
+    }
+    return orig;
+}
+
+- (UIScreen *)mirroredScreen {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        if (!gIsNavigationApp || [CAPrefs shared].forcePhoneModeForNavApps) {
+            return nil;
+        }
+    }
+    return %orig;
+}
+
+- (BOOL)isCaptured {
+    if (gIsBridgedClient && [CAPrefs shared].enabled) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
 #pragma mark - AVAudioSession Coexistence (YouTube Video + Waze Mod Vietnamese Voice Ducking)
 
 %hook AVAudioSession
@@ -626,11 +708,25 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v1.1.5 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
+        CALogInfo(@"CLIENT", @"CarAirClient v1.2.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
+
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            AVAudioSessionRouteDescription *route = [AVAudioSession sharedInstance].currentRoute;
+            NSMutableArray *ports = [NSMutableArray array];
+            for (AVAudioSessionPortDescription *p in route.outputs) {
+                [ports addObject:[NSString stringWithFormat:@"%@(%@)", p.portType ?: @"?", p.portName ?: @"?"]];
+            }
+            CALogInfo(@"AUDIO", @"Audio route changed (reason=%lu) -> outputs=[%@]",
+                      (unsigned long)reason, [ports componentsJoinedByString:@", "]);
+        }];
 
         if (gIsWazeApp) {
             CAInstallWazeModCompatibleHooks();

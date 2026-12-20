@@ -285,6 +285,8 @@
 @interface SBMainDisplaySceneManager : NSObject
 - (NSSet<SBApplicationSceneHandle *> *)externalApplicationSceneHandles;
 - (id)acquireIgnoreSuspendedUnderLockAssertionForSceneIdentifier:(NSString *)sceneID reason:(NSString *)reason;
+- (BOOL)suspendedUnderLockManager:(id)mgr shouldPreventUnderLockForScene:(FBScene *)scene;
+- (BOOL)suspendedUnderLockManager:(id)mgr shouldPreventSuspendUnderLockForScene:(FBScene *)scene;
 @end
 
 @interface SBBacklightController : NSObject
@@ -305,6 +307,7 @@
 @property (nonatomic, copy) NSString *bundlePath;
 @property (nonatomic, assign) BOOL systemApp;
 @property (nonatomic, assign) BOOL supportsTemplates;
++ (instancetype)declarationForBundleIdentifier:(NSString *)bundleID entitlements:(id)ents infoPlist:(id)info;
 + (instancetype)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents;
 + (instancetype)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents bundlePath:(NSString *)path;
 + (instancetype)declarationForAppProxy:(id)proxy;
@@ -349,8 +352,14 @@
 - (FBSDisplayConfiguration *)displayConfiguration;
 - (FBSDisplayIdentity *)displayIdentity;
 - (CGRect)currentViewAreaFrame;
+- (CGRect)currentSafeViewAreaFrame;
 - (UIEdgeInsets)currentViewAreaSafeAreaInsets;
 - (NSUInteger)currentStatusBarEdge;
+- (NSUInteger)interactionAffordances;
+- (BOOL)isConnectedWirelessly;
+- (BOOL)isRightHandDrive;
+- (NSString *)vehicleID;
+- (CRCarPlayAppPolicy *)policyForApplicationInfo:(DBApplicationInfo *)appInfo;
 @end
 
 @interface DBAppDockViewController : UIViewController
@@ -370,6 +379,7 @@
 @end
 
 @interface DBDashboard : NSObject
+- (instancetype)initWithWindowScene:(UIWindowScene *)windowScene environmentConfiguration:(DBEnvironmentConfiguration *)env;
 - (UIScreen *)screen;
 - (UIWindowScene *)windowScene;
 - (UIWindow *)mainWindow;
@@ -379,8 +389,14 @@
 - (DBDashboardRootViewController *)rootViewController;
 - (DBRootStatusBarViewController *)statusBarViewController;
 - (UIEdgeInsets)statusBarInsets;
+- (BOOL)isScreenAvailable;
+- (void)_createBackgroundSceneForTemplateAppBundleID:(NSString *)bundleID;
+- (void)_screenDidBecomeAvailable:(id)arg1;
+- (void)_screenDidBecomeUnavailable:(id)arg1;
+- (void)_updateWindowFrames;
 - (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url;
 - (void)_homeTapped:(id)sender;
 - (void)_handleHomeEvent:(id)event;
+- (void)_handleReturnToHomeScreenEvent:(id)event;
 - (void)invalidate;
 @end

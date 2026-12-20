@@ -208,6 +208,7 @@ def main():
                             "lên màn hình CarPlay với giao diện cảm ứng đầy đủ, kèm tính năng **Chia đôi màn hình (Split-Screen)** "
                             "và **Bong bóng nổi tốc độ & cảnh báo Waze Mod**.\n\n"
                             "### Tính năng nổi bật\n"
+                            "- **Tương thích hoàn hảo Wired & Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast):** Chặn tự chuyển màn đen AirPlay khi xem YouTube/video, giữ ứng dụng sống khi khóa màn hình bỏ túi quần, tự khôi phục Chia đôi màn hình khi Wi-Fi rớt tạm thời.\n"
                             "- **Cầu nối CarPlay toàn diện:** Mở giao diện cảm ứng đầy đủ thay vì giao diện CarPlay bị giới hạn.\n"
                             "- **Chia đôi màn hình song song:** Chạy mượt **YouTube + Waze Mod** cùng lúc (`40:60`, `50:50`, `60:40`, `70:30`), đảo chiều `⇄` 1 chạm.\n"
                             "- **Bong bóng nổi Waze Mod:** Hiển thị tốc độ `km/h`, biển giới hạn tốc độ đỏ `(50)/(60)`, mũi tên rẽ và cảnh báo camera nổi trên mọi màn hình (kể cả khi xem toàn màn YouTube). Chạm đúp để đổi **Ngang ↔ Dọc (trên thanh Dock)**.\n"
@@ -234,10 +235,10 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "- Hỗ trợ cài đặt qua nguồn Sileo cho cả 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful).\n"
-                            "- Bộ nhận diện Logo 3D mới trong `Cài đặt` và nút nổi `CarAir`.\n"
-                            "- Tương thích sâu `Waze Mod` kèm Bong bóng nổi tốc độ/biển báo Ngang & Dọc trên thanh Dock.\n"
-                            "- Hệ thống nhật ký chẩn đoán đa tiến trình qua cầu nối UDP nội bộ."
+                            "- **Tối ưu toàn diện cho Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast / OEM Wi-Fi):** chặn `AVPlayer` chuyển màn đen AirPlay, chặn `UIScreen.isCaptured` và `DBDashboard` background `CPTemplate` làm khóa màn Waze Mod.\n"
+                            "- Giữ `YouTube` + `Waze Mod` luôn hoạt động khi bỏ iPhone không cắm sạc khóa màn hình trong túi quần (`SBSuspendedUnderLockManager`).\n"
+                            "- Tự giữ phiên 60 giây & tự khôi phục Chia đôi màn hình khi Wi-Fi CarPlay chập chờn nối lại; tự co giãn khung `>= 375×460pt` cho màn Wireless 7–9 inch (`1280×720@2x`, `800×480`).\n"
+                            "- Hỗ trợ cài đặt qua nguồn Sileo cho cả 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful)."
                         ),
                     },
                 ],

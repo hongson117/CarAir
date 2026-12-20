@@ -9,22 +9,44 @@
 #import "CACarPlayManager.h"
 #import "CARuntimeDumper.h"
 
-#pragma mark - SpringBoard Lifecycle & Scene Settings Protection
+#pragma mark - SpringBoard Lifecycle, Pocket Lock Keep-Alive & Scene Settings Protection
 
 %hook SpringBoard
 
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
     [[CAIPCBridge shared] start];
-    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.5 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
+    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.2.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wirelessAutoResume=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
               [CAPrefs shared].rightBundleID,
               [CAPrefs shared].wazeBubbleEnabled,
-              [CAPrefs shared].wazeKeepAliveBackground);
+              [CAPrefs shared].wirelessAutoResume);
     [CARuntimeDumper registerNotifications];
     [[CADeskSimulatorManager shared] start];
+}
+
+%end
+
+// Crucial for Wireless CarPlay when the iPhone is unplugged on battery with screen locked & off inside the driver's pocket:
+// prevents SBSuspendedUnderLockManager from suspending hosted YouTube & Waze Mod scenes!
+%hook SBMainDisplaySceneManager
+
+- (BOOL)suspendedUnderLockManager:(id)manager shouldPreventUnderLockForScene:(FBScene *)scene {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].keepAliveWhenLocked &&
+        scene && [[CAAppLauncher shared] isSceneActivelyHosted:scene]) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)suspendedUnderLockManager:(id)manager shouldPreventSuspendUnderLockForScene:(FBScene *)scene {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].keepAliveWhenLocked &&
+        scene && [[CAAppLauncher shared] isSceneActivelyHosted:scene]) {
+        return YES;
+    }
+    return %orig;
 }
 
 %end
@@ -94,61 +116,53 @@ withTransitionContext:(id)context
 
 %end
 
-#pragma mark - CarKit Policy Hooks (Full CarBridge App Whitelisting & Waze Mod Full Touch UI Bypass)
+#pragma mark - CarKit Policy Hooks (Wired & Wireless CarPlay App Whitelisting & Full Touch UI Bypass)
+
+static CRCarPlayAppDeclaration *CAEnsureBridgedDeclaration(CRCarPlayAppDeclaration *decl, NSString *bundleID, NSString *path) {
+    if (![CAPrefs shared].enabled || !bundleID.length || ![[CAPrefs shared] isAppBridged:bundleID]) {
+        return decl;
+    }
+    if (!decl) {
+        Class cls = NSClassFromString(@"CRCarPlayAppDeclaration");
+        if (cls) {
+            decl = [[cls alloc] init];
+            [decl setBundleIdentifier:bundleID];
+            if (path.length && [decl respondsToSelector:@selector(setBundlePath:)]) {
+                [decl setBundlePath:path];
+            }
+        }
+    }
+    if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
+        [decl setSupportsTemplates:NO];
+    }
+    return decl;
+}
 
 %hook CRCarPlayAppDeclaration
 
++ (id)declarationForBundleIdentifier:(NSString *)bundleID entitlements:(id)ents infoPlist:(id)info {
+    return CAEnsureBridgedDeclaration(%orig, bundleID, nil);
+}
+
 + (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents {
-    CRCarPlayAppDeclaration *decl = %orig;
-    if ([CAPrefs shared].enabled && bundleID.length && [[CAPrefs shared] isAppBridged:bundleID]) {
-        if (!decl) {
-            decl = [[%c(CRCarPlayAppDeclaration) alloc] init];
-            [decl setBundleIdentifier:bundleID];
-        }
-        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
-            [decl setSupportsTemplates:NO];
-        }
-    }
-    return decl;
+    return CAEnsureBridgedDeclaration(%orig, bundleID, nil);
 }
 
 + (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents bundlePath:(NSString *)path {
-    CRCarPlayAppDeclaration *decl = %orig;
-    if ([CAPrefs shared].enabled && bundleID.length && [[CAPrefs shared] isAppBridged:bundleID]) {
-        if (!decl) {
-            decl = [[%c(CRCarPlayAppDeclaration) alloc] init];
-            [decl setBundleIdentifier:bundleID];
-            if (path.length) [decl setBundlePath:path];
-        }
-        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
-            [decl setSupportsTemplates:NO];
-        }
-    }
-    return decl;
+    return CAEnsureBridgedDeclaration(%orig, bundleID, path);
 }
 
 + (id)declarationForAppProxy:(LSApplicationProxy *)proxy {
-    CRCarPlayAppDeclaration *decl = %orig;
     NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? [proxy applicationIdentifier] : nil;
-    if ([CAPrefs shared].enabled && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
-        if (!decl) {
-            decl = [[%c(CRCarPlayAppDeclaration) alloc] init];
-            [decl setBundleIdentifier:bid];
-        }
-        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
-            [decl setSupportsTemplates:NO];
-        }
-    }
-    return decl;
+    return CAEnsureBridgedDeclaration(%orig, bid, nil);
 }
 
 %end
 
-static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *policy, CRCarPlayAppDeclaration *decl) {
-    if (![CAPrefs shared].enabled || !decl) return policy;
-    NSString *bid = [decl respondsToSelector:@selector(bundleIdentifier)] ? decl.bundleIdentifier : nil;
-    if (!bid.length || ![[CAPrefs shared] isAppBridged:bid]) return policy;
-
+static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *policy, NSString *bid) {
+    if (![CAPrefs shared].enabled || !bid.length || ![[CAPrefs shared] isAppBridged:bid]) {
+        return policy;
+    }
     if (!policy) {
         Class polCls = NSClassFromString(@"CRCarPlayAppPolicy");
         if (polCls) policy = [[polCls alloc] init];
@@ -174,17 +188,30 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 %hook CRCarPlayAppPolicyEvaluator
 
 - (CRCarPlayAppPolicy *)effectivePolicyForAppDeclaration:(CRCarPlayAppDeclaration *)decl {
-    return CAApplyBridgedCarPlayPolicy(%orig, decl);
+    NSString *bid = (decl && [decl respondsToSelector:@selector(bundleIdentifier)]) ? decl.bundleIdentifier : nil;
+    return CAApplyBridgedCarPlayPolicy(%orig, bid);
 }
 
 - (CRCarPlayAppPolicy *)effectivePolicyForAppDeclaration:(CRCarPlayAppDeclaration *)decl
                          inVehicleWithCertificateSerial:(id)serial {
-    return CAApplyBridgedCarPlayPolicy(%orig, decl);
+    NSString *bid = (decl && [decl respondsToSelector:@selector(bundleIdentifier)]) ? decl.bundleIdentifier : nil;
+    return CAApplyBridgedCarPlayPolicy(%orig, bid);
 }
 
 %end
 
-#pragma mark - DashBoard.framework Hooks (Home Icons, CarPlay Dock Split Button, & Workspace)
+// Wireless CarPlay dongles (Carlinkit, Ottocast, OEM Wireless) cache policies per bundleID inside DBEnvironmentConfiguration
+// before vehicle pairing finishes asynchronously; hook policyForApplicationInfo: so wireless sessions always get bridged policy!
+%hook DBEnvironmentConfiguration
+
+- (CRCarPlayAppPolicy *)policyForApplicationInfo:(DBApplicationInfo *)appInfo {
+    NSString *bid = (appInfo && [appInfo respondsToSelector:@selector(bundleIdentifier)]) ? [appInfo bundleIdentifier] : nil;
+    return CAApplyBridgedCarPlayPolicy(%orig, bid);
+}
+
+%end
+
+#pragma mark - DashBoard.framework Hooks (Home Icons, Wireless Lifecycle, ViewArea Resize & Workspace)
 
 %hook DBApplicationInfo
 
@@ -270,6 +297,16 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 
 %hook DBDashboard
 
+- (id)initWithWindowScene:(UIWindowScene *)windowScene environmentConfiguration:(DBEnvironmentConfiguration *)env {
+    DBDashboard *dash = %orig;
+    if (dash) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[CACarPlayManager shared] attachToDashboard:dash];
+        });
+    }
+    return dash;
+}
+
 - (void)handleConnect {
     %orig;
     [[CACarPlayManager shared] attachToDashboard:self];
@@ -280,11 +317,44 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
     [[CACarPlayManager shared] attachToDashboard:self];
 }
 
+- (void)_screenDidBecomeAvailable:(id)arg1 {
+    %orig;
+    // Fires whenever Wireless CarPlay AirPlay 2 display establishes or recovers from a transient Wi-Fi drop!
+    [[CACarPlayManager shared] attachToDashboard:self];
+}
+
+- (void)_updateWindowFrames {
+    %orig;
+    [[CACarPlayManager shared] layoutCarWorkspaceForDashboard:self];
+}
+
+- (void)environmentConfiguration:(id)env
+viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
+                  safeAreaInsets:(UIEdgeInsets)fromInsets
+                 toViewAreaFrame:(CGRect)toFrame
+                  safeAreaInsets:(UIEdgeInsets)toInsets
+                        duration:(double)duration
+           transitionControlType:(NSUInteger)ctrlType {
+    %orig;
+    CALogInfo(@"CARPLAY", @"Wireless/OEM ViewArea changed: %@ -> %@ (insets=%@)",
+              NSStringFromCGRect(fromFrame), NSStringFromCGRect(toFrame), NSStringFromUIEdgeInsets(toInsets));
+    [[CACarPlayManager shared] layoutCarWorkspaceForDashboard:self];
+}
+
 - (BOOL)preflightRequiredForApplicationInfo:(DBApplicationInfo *)appInfo {
     if ([CAPrefs shared].enabled && appInfo && [[CAPrefs shared] isAppBridged:[appInfo bundleIdentifier]]) {
         return NO;
     }
     return %orig;
+}
+
+- (void)_createBackgroundSceneForTemplateAppBundleID:(NSString *)bundleID {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].forcePhoneModeForNavApps &&
+        bundleID.length && [[CAPrefs shared] isAppBridged:bundleID]) {
+        CALogInfo(@"CARPLAY", @"Blocked Wireless/CarPlay background CPTemplate scene for bridged full-touch app: %@", bundleID);
+        return;
+    }
+    %orig;
 }
 
 - (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url {
@@ -305,6 +375,13 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 }
 
 - (void)_handleHomeEvent:(id)event {
+    if ([CACarPlayManager shared].isOverlayVisible) {
+        [[CACarPlayManager shared] hideCarOverlayToNativeHome];
+    }
+    %orig;
+}
+
+- (void)_handleReturnToHomeScreenEvent:(id)event {
     if ([CACarPlayManager shared].isOverlayVisible) {
         [[CACarPlayManager shared] hideCarOverlayToNativeHome];
     }
@@ -332,7 +409,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
 }
 
 - (void)_screenDidBecomeUnavailable:(id)arg1 {
-    [[CACarPlayManager shared] detachFromDashboard:self];
+    [[CACarPlayManager shared] handleScreenUnavailableForDashboard:self];
     %orig;
 }
 
@@ -353,7 +430,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
         CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALogInfo(@"BOOT", @"CarAirSB v1.1.5 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
+        CALogInfo(@"BOOT", @"CarAirSB v1.2.0 initialized hooks for SpringBoard + CarKit + DashBoard (Wired & Wireless AirPlay 2).");
         %init;
     }
 }

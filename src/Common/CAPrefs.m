@@ -10,6 +10,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) BOOL showFloatingDeskButton;
 @property (nonatomic, readwrite) BOOL audioMixEnabled;
 @property (nonatomic, readwrite) BOOL keepAliveWhenLocked;
+@property (nonatomic, readwrite) BOOL wirelessAutoResume;
 @property (nonatomic, readwrite) BOOL forcePhoneModeForNavApps;
 @property (nonatomic, readwrite) BOOL showDiagnosticHUD;
 @property (nonatomic, readwrite) BOOL verboseLogging;
@@ -121,6 +122,9 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *lockKeep = dict[@"keepAliveWhenLocked"];
     self.keepAliveWhenLocked = (lockKeep != nil) ? lockKeep.boolValue : YES;
 
+    NSNumber *wlResume = dict[@"wirelessAutoResume"];
+    self.wirelessAutoResume = (wlResume != nil) ? wlResume.boolValue : YES;
+
     NSNumber *forcePhone = dict[@"forcePhoneModeForNavApps"];
     self.forcePhoneModeForNavApps = (forcePhone != nil) ? forcePhone.boolValue : YES;
 
@@ -183,9 +187,10 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.bridgedBundleIDs = set.array;
 }
 
-- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix verbose:(BOOL)verbose {
+- (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose {
     self.enabled = enabled;
     self.audioMixEnabled = audioMix;
+    self.forcePhoneModeForNavApps = forcePhone;
     self.verboseLogging = verbose;
 }
 

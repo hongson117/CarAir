@@ -53,6 +53,8 @@
 @property (nonatomic, strong) UIButton *dockSplitButton;
 @property (nonatomic, strong) NSTimer *clockTimer;
 @property (nonatomic, strong) CAWazeBubbleView *deskWazeBubble;
+@property (nonatomic, assign) BOOL wirelessCompactMode;
+@property (nonatomic, strong) UILabel *wirelessSimBadge;
 
 @property (nonatomic, strong) CAPassthroughWindow *floatingPillWindow;
 @property (nonatomic, strong) UIControl *floatingPillButton;
@@ -98,7 +100,7 @@
 
 - (void)registerControlNotifications {
     __weak typeof(self) weakSelf = self;
-    int t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, t8 = 0, t9 = 0;
+    int t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, t8 = 0, t9 = 0, t10 = 0, t11 = 0;
 
     notify_register_dispatch("com.carair.desk.on", &t1, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf presentSimulator];
@@ -108,6 +110,12 @@
     });
     notify_register_dispatch("com.carair.desk.toggle", &t3, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf toggleSimulator];
+    });
+    notify_register_dispatch("com.carair.wireless.sim.on", &t10, dispatch_get_main_queue(), ^(__unused int t) {
+        [weakSelf setWirelessViewportModeEnabled:YES];
+    });
+    notify_register_dispatch("com.carair.wireless.sim.off", &t11, dispatch_get_main_queue(), ^(__unused int t) {
+        [weakSelf setWirelessViewportModeEnabled:NO];
     });
     notify_register_dispatch("com.carair.split.open", &t4, dispatch_get_main_queue(), ^(__unused int t) {
         if (!weakSelf.isPresentingSimulator) [weakSelf presentSimulator];
@@ -286,6 +294,7 @@
     UIView *dock = [[UIView alloc] initWithFrame:CGRectMake(contentW, 0, dockW, landH)];
     dock.backgroundColor = [UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:0.98];
     UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1.0, landH)];
+    sep.autoresizingMask = UIViewAutoresizingFlexibleHeight;
     sep.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
     [dock addSubview:sep];
 
@@ -324,6 +333,7 @@
 
     UIButton *splitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     splitBtn.frame = CGRectMake((dockW - 42.0) * 0.5, landH - 148.0, 42.0, 40.0);
+    splitBtn.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
     [splitBtn setTitle:@"◫" forState:UIControlStateNormal];
     [splitBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     splitBtn.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
@@ -335,6 +345,7 @@
 
     UIButton *homeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     homeBtn.frame = CGRectMake((dockW - 42.0) * 0.5, landH - 98.0, 42.0, 40.0);
+    homeBtn.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
     [homeBtn setTitle:@"⊞" forState:UIControlStateNormal];
     [homeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     homeBtn.titleLabel.font = [UIFont systemFontOfSize:21.0 weight:UIFontWeightSemibold];
@@ -345,6 +356,7 @@
 
     UIButton *exitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     exitBtn.frame = CGRectMake((dockW - 42.0) * 0.5, landH - 48.0, 42.0, 36.0);
+    exitBtn.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
     [exitBtn setTitle:@"✕" forState:UIControlStateNormal];
     [exitBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.38 blue:0.35 alpha:1.0] forState:UIControlStateNormal];
     exitBtn.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
@@ -385,6 +397,62 @@
 
     CALogInfo(@"CARPLAY", @"Presented 16:9 CarAir Desk Simulator (stage=%.0fx%.0f, wazeBubble=%d).",
               landW, landH, [CAPrefs shared].wazeBubbleEnabled);
+}
+
+- (void)setWirelessViewportModeEnabled:(BOOL)enabled {
+    if (enabled && !self.isPresentingSimulator) {
+        [self presentSimulator];
+    }
+    if (!self.isPresentingSimulator || !self.landscapeStage || !self.deskWorkspace || !self.dockStrip) return;
+
+    self.wirelessCompactMode = enabled;
+    CGRect portraitBounds = [UIScreen mainScreen].bounds;
+    CGFloat fullW = MAX(portraitBounds.size.width, portraitBounds.size.height);
+    CGFloat fullH = MIN(portraitBounds.size.width, portraitBounds.size.height);
+
+    // 1280x720 @ 2x Wireless CarPlay AirPlay 2 stream = 640x360 logical points
+    CGFloat stageW = enabled ? MIN(640.0, fullW) : fullW;
+    CGFloat stageH = enabled ? MIN(360.0, fullH) : fullH;
+    CGFloat dockW = 58.0;
+    CGFloat contentW = stageW - dockW;
+
+    self.landscapeStage.transform = CGAffineTransformIdentity;
+    self.landscapeStage.bounds = CGRectMake(0, 0, stageW, stageH);
+    self.landscapeStage.center = CGPointMake(CGRectGetMidX(portraitBounds), CGRectGetMidY(portraitBounds));
+    self.landscapeStage.transform = CGAffineTransformMakeRotation((CGFloat)M_PI_2);
+    self.landscapeStage.layer.cornerRadius = enabled ? 14.0 : 0.0;
+    self.landscapeStage.layer.borderWidth = enabled ? 1.2 : 0.0;
+    self.landscapeStage.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.60 alpha:0.55].CGColor;
+
+    self.deskWorkspace.view.frame = CGRectMake(0, 0, contentW, stageH);
+    self.dockStrip.frame = CGRectMake(contentW, 0, dockW, stageH);
+
+    if (enabled) {
+        if (!self.wirelessSimBadge) {
+            UILabel *b = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, 258, 18)];
+            b.backgroundColor = [UIColor colorWithRed:0.05 green:0.18 blue:0.14 alpha:0.88];
+            b.textColor = [UIColor colorWithRed:0.38 green:1.0 blue:0.74 alpha:1.0];
+            b.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
+            b.textAlignment = NSTextAlignmentCenter;
+            b.layer.cornerRadius = 6.0;
+            b.clipsToBounds = YES;
+            b.userInteractionEnabled = NO;
+            [self.landscapeStage addSubview:b];
+            self.wirelessSimBadge = b;
+        }
+        self.wirelessSimBadge.text = @" WIRELESS AirPlay 2 • 1280×720@2x (640×360pt) ";
+        self.wirelessSimBadge.hidden = NO;
+        [self.landscapeStage bringSubviewToFront:self.wirelessSimBadge];
+    } else {
+        self.wirelessSimBadge.hidden = YES;
+    }
+
+    if (self.deskWazeBubble) {
+        [self.deskWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:YES];
+        [self.landscapeStage bringSubviewToFront:self.deskWazeBubble];
+    }
+    CALogInfo(@"CARPLAY", @"Desk Simulator Wireless AirPlay 2 viewport=%d (stage=%.0fx%.0f, content=%.0fx%.0f)",
+              enabled, stageW, stageH, contentW, stageH);
 }
 
 - (void)updateClockText {
@@ -439,6 +507,8 @@
     self.simulatorWindow = nil;
     self.landscapeStage = nil;
     self.dockStrip = nil;
+    self.wirelessSimBadge = nil;
+    self.wirelessCompactMode = NO;
 
     self.presentingSimulator = NO;
     [[CAPrefs shared] updateValue:@NO forKey:@"deskSimulatorEnabled"];

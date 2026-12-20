@@ -12,9 +12,19 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
 @property (nonatomic, weak, readwrite) DBDashboard *activeDashboard;
 @property (nonatomic, strong, readwrite) CASplitWorkspaceViewController *carWorkspace;
 @property (nonatomic, assign, readwrite, getter=isOverlayVisible) BOOL overlayVisible;
+@property (nonatomic, assign, readwrite) BOOL isWirelessSession;
 @property (nonatomic, weak) UIButton *activeDockSplitButton;
 @property (nonatomic, strong) UILabel *hudLabel;
 @property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
+
+// Wireless CarPlay Wi-Fi Drop Grace & Auto-Resume Snapshot
+@property (nonatomic, strong) NSTimer *wirelessGraceTimer;
+@property (nonatomic, assign) NSTimeInterval savedSnapshotAt;
+@property (nonatomic, assign) BOOL savedOverlayVisible;
+@property (nonatomic, assign) CAWorkspaceMode savedMode;
+@property (nonatomic, copy) NSString *savedSingleBundleID;
+@property (nonatomic, copy) NSString *savedLeftBundleID;
+@property (nonatomic, copy) NSString *savedRightBundleID;
 @end
 
 @implementation CACarPlayManager
@@ -28,36 +38,87 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     return inst;
 }
 
+- (void)cancelWirelessGraceTimer {
+    if (self.wirelessGraceTimer) {
+        [self.wirelessGraceTimer invalidate];
+        self.wirelessGraceTimer = nil;
+    }
+}
+
+- (void)snapshotActiveSessionForWirelessResume {
+    if (!self.carWorkspace) return;
+    self.savedSnapshotAt = [[NSDate date] timeIntervalSince1970];
+    self.savedOverlayVisible = self.overlayVisible;
+    self.savedMode = self.carWorkspace.mode;
+    self.savedSingleBundleID = self.carWorkspace.activeSingleBundleID;
+    self.savedLeftBundleID = self.carWorkspace.leftBundleID;
+    self.savedRightBundleID = self.carWorkspace.rightBundleID;
+}
+
 - (void)attachToDashboard:(DBDashboard *)dashboard {
     if (!dashboard || ![CAPrefs shared].enabled) return;
+    [self cancelWirelessGraceTimer];
     self.activeDashboard = dashboard;
+
+    DBEnvironmentConfiguration *env = [dashboard respondsToSelector:@selector(environmentConfiguration)]
+        ? [dashboard environmentConfiguration] : nil;
+    BOOL wireless = (env && [env respondsToSelector:@selector(isConnectedWirelessly)])
+        ? [env isConnectedWirelessly] : NO;
+    BOOL rhd = (env && [env respondsToSelector:@selector(isRightHandDrive)])
+        ? [env isRightHandDrive] : NO;
+    NSUInteger sbEdge = (env && [env respondsToSelector:@selector(currentStatusBarEdge)])
+        ? [env currentStatusBarEdge] : 0;
+    NSUInteger affordances = (env && [env respondsToSelector:@selector(interactionAffordances)])
+        ? [env interactionAffordances] : 0;
+    NSString *vehID = (env && [env respondsToSelector:@selector(vehicleID)])
+        ? [env vehicleID] : @"unknown";
+    CGRect viewArea = (env && [env respondsToSelector:@selector(currentViewAreaFrame)])
+        ? [env currentViewAreaFrame] : CGRectZero;
+    CGRect safeArea = (env && [env respondsToSelector:@selector(currentSafeViewAreaFrame)])
+        ? [env currentSafeViewAreaFrame] : CGRectZero;
+
+    self.isWirelessSession = wireless;
 
     DBDashboardRootViewController *rootVC = [dashboard respondsToSelector:@selector(rootViewController)]
         ? [dashboard rootViewController] : nil;
     UIScreen *carScreen = [dashboard respondsToSelector:@selector(screen)] ? [dashboard screen] : nil;
-    FBSDisplayConfiguration *dispCfg = [dashboard respondsToSelector:@selector(displayConfiguration)]
-        ? [dashboard displayConfiguration] : nil;
+    if (!carScreen && env && [env respondsToSelector:@selector(screen)]) {
+        carScreen = [env screen];
+    }
     UIEdgeInsets sbInsets = [dashboard respondsToSelector:@selector(statusBarInsets)]
         ? [dashboard statusBarInsets] : UIEdgeInsetsZero;
 
-    CALogInfo(@"CARPLAY", @"Dashboard connected: rootVC=%@ screenBounds=%@ scale=%.2f statusBarInsets=%@ dispCfg=%@",
-              rootVC,
+    CALogInfo(@"CARPLAY", @"Dashboard attached [%@]: rootVC=%@ screen=%@ scale=%.2f viewArea=%@ safeArea=%@ insets=%@ edge=%lu rhd=%d affordances=0x%lx vehicle=%@",
+              wireless ? @"WIRELESS AirPlay2" : @"USB WIRED",
+              rootVC ? NSStringFromClass([rootVC class]) : @"nil",
               carScreen ? NSStringFromCGRect(carScreen.bounds) : @"nil",
               carScreen ? carScreen.scale : 0.0,
+              NSStringFromCGRect(viewArea),
+              NSStringFromCGRect(safeArea),
               NSStringFromUIEdgeInsets(sbInsets),
-              dispCfg);
+              (unsigned long)sbEdge,
+              rhd,
+              (unsigned long)affordances,
+              vehID ?: @"nil");
 
     if (!rootVC || !rootVC.view) {
-        CALogWarn(@"CARPLAY", @"attachToDashboard called before rootVC.view was ready — will retry on layout.");
+        CALogWarn(@"CARPLAY", @"attachToDashboard called before rootVC.view was ready — will complete on layout.");
         return;
     }
 
+    // CRITICAL FOR WIRELESS & WIRED CARPLAY:
+    // Always keep hosted app scenes bound to iPhone mainConfiguration (UIUserInterfaceIdiomPhone) so UIKit never flips
+    // phone apps (YouTube, Waze Mod) into UIUserInterfaceIdiomCarPlay, while UIScenePresentationManager hardware-composites
+    // their IOSurface GPU layers directly onto the Wireless CarPlay AirPlay 2 stream!
+    FBSDisplayConfiguration *phoneDispCfg = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
+
+    BOOL isNewWorkspace = (self.carWorkspace == nil);
     if (!self.carWorkspace) {
         CASplitWorkspaceViewController *ws = [[CASplitWorkspaceViewController alloc] init];
         ws.delegate = self;
         self.carWorkspace = ws;
     }
-    self.carWorkspace.targetDisplayConfiguration = dispCfg;
+    self.carWorkspace.targetDisplayConfiguration = phoneDispCfg;
 
     if (self.carWorkspace.parentViewController != rootVC) {
         [self.carWorkspace willMoveToParentViewController:nil];
@@ -69,9 +130,8 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         [self.carWorkspace didMoveToParentViewController:rootVC];
     }
 
-    // Mount Floating Waze Bubble directly on DBDashboardRootViewController.view so it floats over Home, Single App, AND Split-Screen!
     if (!self.carWazeBubble) {
-        CAWazeBubbleView *bubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 134, 50)];
+        CAWazeBubbleView *bubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
         __weak typeof(self) weakSelf = self;
         bubble.onSingleTap = ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -91,6 +151,23 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         [rootVC.view addSubview:self.carWazeBubble];
     }
 
+    // Auto-resume previous Split-Screen / Single-App state if Wireless CarPlay reconnected after a transient Wi-Fi drop!
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (isNewWorkspace && [CAPrefs shared].wirelessAutoResume &&
+        self.savedOverlayVisible && (now - self.savedSnapshotAt) <= 90.0) {
+        self.overlayVisible = YES;
+        self.carWorkspace.view.hidden = NO;
+        [self layoutCarWorkspaceForDashboard:dashboard];
+        if (self.savedMode == CAWorkspaceModeSplitScreen) {
+            CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Restoring Split-Screen %@ + %@ after wireless reconnect!",
+                      self.savedLeftBundleID, self.savedRightBundleID);
+            [self.carWorkspace openSplitScreenWithLeft:self.savedLeftBundleID right:self.savedRightBundleID];
+        } else if (self.savedMode == CAWorkspaceModeSingleApp && self.savedSingleBundleID.length) {
+            CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Restoring single app %@ after wireless reconnect!", self.savedSingleBundleID);
+            [self.carWorkspace openSingleApp:self.savedSingleBundleID];
+        }
+    }
+
     self.carWorkspace.view.hidden = !self.overlayVisible;
     [self layoutCarWorkspaceForDashboard:dashboard];
 
@@ -100,13 +177,25 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
 
     [[CAIPCBridge shared] setGPSFallbackActive:YES];
     if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
-        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.activeDashboard != nil) {
+                [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
+            }
+        });
     }
 }
 
 - (void)layoutCarWorkspaceForDashboard:(DBDashboard *)dashboard {
     DBDashboard *dash = dashboard ?: self.activeDashboard;
-    if (!dash || !self.carWorkspace || !self.carWorkspace.view.superview) return;
+    if (!dash) return;
+    if (!self.carWorkspace || !self.carWorkspace.view.superview) {
+        // Retry attach if rootViewController just finished loading asynchronously on Wireless CarPlay
+        DBDashboardRootViewController *rvc = [dash respondsToSelector:@selector(rootViewController)] ? [dash rootViewController] : nil;
+        if (rvc && rvc.isViewLoaded && rvc.view) {
+            [self attachToDashboard:dash];
+        }
+        return;
+    }
 
     CGRect totalBounds = self.carWorkspace.view.superview.bounds;
     UIEdgeInsets insets = [dash respondsToSelector:@selector(statusBarInsets)]
@@ -133,6 +222,18 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         }
     }
 
+    // Fallback #2: check DBEnvironmentConfiguration.currentViewAreaSafeAreaInsets for wireless dongles with custom overscan
+    if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
+        [dash respondsToSelector:@selector(environmentConfiguration)]) {
+        DBEnvironmentConfiguration *env = [dash environmentConfiguration];
+        if (env && [env respondsToSelector:@selector(currentViewAreaSafeAreaInsets)]) {
+            UIEdgeInsets envInsets = [env currentViewAreaSafeAreaInsets];
+            if (!UIEdgeInsetsEqualToEdgeInsets(envInsets, UIEdgeInsetsZero)) {
+                insets = envInsets;
+            }
+        }
+    }
+
     CGRect contentFrame = UIEdgeInsetsInsetRect(totalBounds, insets);
     if (contentFrame.size.width > 50 && contentFrame.size.height > 50) {
         self.carWorkspace.view.frame = contentFrame;
@@ -140,7 +241,14 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     }
 
     if (self.carWazeBubble && self.carWazeBubble.superview) {
-        self.carWazeBubble.dockOnRightEdge = (insets.right >= insets.left);
+        BOOL dockRight = (insets.right > insets.left);
+        if (insets.right == 0 && insets.left == 0 && [dash respondsToSelector:@selector(environmentConfiguration)]) {
+            DBEnvironmentConfiguration *env = [dash environmentConfiguration];
+            if (env && [env respondsToSelector:@selector(isRightHandDrive)]) {
+                dockRight = [env isRightHandDrive];
+            }
+        }
+        self.carWazeBubble.dockOnRightEdge = dockRight;
         [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
         [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     }
@@ -154,7 +262,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         return;
     }
     if (!self.hudLabel && self.carWorkspace.view) {
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 260, 18)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 300, 18)];
         lbl.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
         lbl.textColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.55 alpha:1.0];
         lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightSemibold];
@@ -166,7 +274,8 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         self.hudLabel = lbl;
     }
     self.hudLabel.hidden = NO;
-    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v1.1 %.0fx%.0f | Scale %.0f%% ",
+    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v1.2 %@ %.0fx%.0f | Scale %.0f%% ",
+                          self.isWirelessSession ? @"WIFI" : @"USB",
                           bounds.size.width, bounds.size.height, [CAPrefs shared].contentScale * 100.0];
     [self.carWorkspace.view bringSubviewToFront:self.hudLabel];
 }
@@ -250,6 +359,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     } else {
         [self.carWorkspace openSingleApp:bundleID];
     }
+    [self snapshotActiveSessionForWirelessResume];
     if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
 }
@@ -275,6 +385,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     } else {
         [self.carWorkspace toggleSplitScreen];
     }
+    [self snapshotActiveSessionForWirelessResume];
     if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
 }
@@ -283,12 +394,14 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     if (!self.overlayVisible) return;
     self.overlayVisible = NO;
     self.carWorkspace.view.hidden = YES;
+    [self snapshotActiveSessionForWirelessResume];
     if (self.carWazeBubble) [self.carWazeBubble.superview bringSubviewToFront:self.carWazeBubble];
     [self updateDockButtonAppearance];
     CALogInfo(@"CARPLAY", @"Minimized CarAir overlay to native CarPlay Home (Waze Floating Bubble stays visible).");
 }
 
 - (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
+    [self snapshotActiveSessionForWirelessResume];
     [self updateDockButtonAppearance];
 }
 
@@ -300,11 +413,41 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
         : [UIColor colorWithWhite:1.0 alpha:0.20];
 }
 
+#pragma mark - Wireless CarPlay Transient Drop Grace & Clean Teardown
+
+- (void)handleScreenUnavailableForDashboard:(DBDashboard *)dashboard {
+    if (dashboard && self.activeDashboard && dashboard != self.activeDashboard) return;
+    [self snapshotActiveSessionForWirelessResume];
+
+    if ([CAPrefs shared].wirelessAutoResume) {
+        [self cancelWirelessGraceTimer];
+        CALogWarn(@"CARPLAY", @"CarPlay screen temporarily unavailable (wireless=%d) — holding scenes alive for 60s reconnect grace window...",
+                  self.isWirelessSession);
+        self.wirelessGraceTimer = [NSTimer scheduledTimerWithTimeInterval:60.0
+                                                                   target:self
+                                                                 selector:@selector(handleWirelessGraceExpired)
+                                                                 userInfo:nil
+                                                                  repeats:NO];
+        return;
+    }
+    [self detachFromDashboard:dashboard];
+}
+
+- (void)handleWirelessGraceExpired {
+    self.wirelessGraceTimer = nil;
+    CALogInfo(@"CARPLAY", @"60s Wireless CarPlay reconnect grace expired — cleaning up CarPlay session and restoring scenes to iPhone.");
+    [self detachFromDashboard:self.activeDashboard];
+}
+
 - (void)detachFromDashboard:(DBDashboard *)dashboard {
     if (dashboard && self.activeDashboard && dashboard != self.activeDashboard) {
         return;
     }
-    CALogInfo(@"CARPLAY", @"Detaching CarAir from disconnected CarPlay session and restoring scenes.");
+    [self cancelWirelessGraceTimer];
+    [self snapshotActiveSessionForWirelessResume];
+
+    CALogInfo(@"CARPLAY", @"Detaching CarAir from disconnected CarPlay session (wireless=%d) and restoring scenes.",
+              self.isWirelessSession);
     self.overlayVisible = NO;
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
         [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.waze.iphone"];
@@ -324,6 +467,7 @@ static const NSInteger kCADockSplitButtonTag = 0xCA517;
     self.hudLabel = nil;
     self.activeDockSplitButton = nil;
     self.activeDashboard = nil;
+    self.isWirelessSession = NO;
 }
 
 @end

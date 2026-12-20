@@ -15,6 +15,7 @@ static void print_usage(void) {
     printf("  desk-on                                      Enable & open CarAir Desk Simulator\n");
     printf("  desk-off                                     Close CarAir Desk Simulator\n");
     printf("  desk-toggle                                  Toggle CarAir Desk Simulator\n");
+    printf("  wireless-sim <on|off>                        Simulate 1280x720@2x (640x360pt) Wireless CarPlay screen\n");
     printf("  split-open                                   Activate Split-Screen mode\n");
     printf("  split-close                                  Exit Split-Screen mode\n");
     printf("  swap                                         Swap Left <-> Right split panes\n");
@@ -69,6 +70,10 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(cmd, "desk-toggle") == 0) {
             notify_post("com.carair.desk.toggle");
             printf("Posted com.carair.desk.toggle\n");
+        } else if (strcmp(cmd, "wireless-sim") == 0) {
+            BOOL on = (argc < 3) || (strcmp(argv[2], "off") != 0 && strcmp(argv[2], "0") != 0);
+            notify_post(on ? "com.carair.wireless.sim.on" : "com.carair.wireless.sim.off");
+            printf("Posted com.carair.wireless.sim.%s\n", on ? "on" : "off");
         } else if (strcmp(cmd, "split-open") == 0) {
             notify_post("com.carair.split.open");
             printf("Posted com.carair.split.open\n");

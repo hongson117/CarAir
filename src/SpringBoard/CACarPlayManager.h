@@ -8,10 +8,12 @@
 @property (nonatomic, weak, readonly) DBDashboard *activeDashboard;
 @property (nonatomic, strong, readonly) CASplitWorkspaceViewController *carWorkspace;
 @property (nonatomic, assign, readonly, getter=isOverlayVisible) BOOL overlayVisible;
+@property (nonatomic, assign, readonly) BOOL isWirelessSession;
 
 + (instancetype)shared;
 
 - (void)attachToDashboard:(DBDashboard *)dashboard;
+- (void)handleScreenUnavailableForDashboard:(DBDashboard *)dashboard;
 - (void)detachFromDashboard:(DBDashboard *)dashboard;
 - (void)layoutCarWorkspaceForDashboard:(DBDashboard *)dashboard;
 

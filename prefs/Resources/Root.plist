@@ -235,12 +235,34 @@
 			<key>action</key>
 			<string>toggleDeskSimulator</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Thử khung màn Wireless CarPlay (1280×720@2x)</string>
+			<key>action</key>
+			<string>testWirelessCarPlayViewport</string>
+		</dict>
 
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Âm Thanh &amp; Khoá Màn Hình</string>
+			<string>Wireless CarPlay, Âm Thanh &amp; Khoá Màn</string>
+			<key>footerText</key>
+			<string>Tối ưu cho cả CarPlay không dây (OEM AirPlay 2, Carlinkit, Ottocast) và cắm cáp USB: chặn tự chuyển màn đen AirPlay khi xem YouTube/video, giữ ứng dụng chạy mượt khi bỏ iPhone tắt màn hình trong túi quần, và tự khôi phục Chia đôi màn hình khi Wi-Fi rớt tạm thời.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>wirelessAutoResume</string>
+			<key>label</key>
+			<string>Tự khôi phục khi Wireless CarPlay nối lại</string>
 		</dict>
 		<dict>
 			<key>cell</key>
