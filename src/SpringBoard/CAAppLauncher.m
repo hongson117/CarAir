@@ -24,6 +24,7 @@
 @interface CAAppLauncher ()
 @property (nonatomic, strong) NSMutableDictionary<NSString *, CAHostedSceneRecord *> *hostedRecords;
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *iconCache;
+@property (nonatomic, strong) FBSceneWorkspace *carAirWorkspace;
 @end
 
 @implementation CAAppLauncher
@@ -43,6 +44,16 @@
         _hostedRecords = [NSMutableDictionary dictionary];
         _iconCache = [[NSCache alloc] init];
         _iconCache.countLimit = 120;
+        Class wsCls = NSClassFromString(@"FBSceneWorkspace");
+        if (wsCls) {
+            if ([wsCls respondsToSelector:@selector(workspaceWithIdentifier:)]) {
+                _carAirWorkspace = [wsCls workspaceWithIdentifier:@"com.carair.workspace"];
+            }
+            if (!_carAirWorkspace && [wsCls instancesRespondToSelector:@selector(initWithIdentifier:)]) {
+                _carAirWorkspace = [[wsCls alloc] initWithIdentifier:@"com.carair.workspace"];
+            }
+        }
+        CALog(@"CAAppLauncher initialized FBSceneWorkspace: %@", _carAirWorkspace);
     }
     return self;
 }
@@ -185,7 +196,16 @@
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID {
     if (!bundleID.length) return nil;
 
-    // 1. Check SpringBoard's SBMainDisplaySceneManager handles first (where normal iOS 16 app scenes live!)
+    // 1. Check CarAir's own FBSceneWorkspace first
+    if (self.carAirWorkspace) {
+        NSString *directID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
+        FBScene *wsScene = [self.carAirWorkspace sceneWithIdentifier:directID];
+        if (wsScene && wsScene.isValid) {
+            return wsScene;
+        }
+    }
+
+    // 2. Check SpringBoard's SBMainDisplaySceneManager handles (where normal iOS 16 app scenes live!)
     Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
     if (coordCls && [coordCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
         SBMainDisplaySceneManager *sbMgr = [coordCls mainDisplaySceneManager];
@@ -267,13 +287,21 @@
 
 - (FBScene *)createDirectPhoneSceneForBundleID:(NSString *)bundleID {
     @try {
-        FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
-        if (!mgr || !mainDisp) return nil;
+        if (!self.carAirWorkspace || !mainDisp) {
+            CALog(@"createDirectPhoneSceneForBundleID(%@): missing workspace=%@ or mainDisp=%@",
+                  bundleID, self.carAirWorkspace, mainDisp);
+            return nil;
+        }
 
         NSString *sceneID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
-        FBScene *existing = [mgr sceneWithIdentifier:sceneID];
-        if (existing && existing.isValid) return existing;
+        FBScene *existing = [self.carAirWorkspace sceneWithIdentifier:sceneID];
+        if (existing && existing.isValid) {
+            if (!existing.isActive) {
+                [existing activateWithTransitionContext:nil];
+            }
+            return existing;
+        }
 
         Class rbsCls = NSClassFromString(@"RBSProcessIdentity");
         RBSProcessIdentity *rbsID = (rbsCls && [rbsCls respondsToSelector:@selector(identityForEmbeddedApplicationIdentifier:)])
@@ -309,30 +337,39 @@
             clientID = [NSClassFromString(@"FBSSceneClientIdentity") identityForBundleID:bundleID];
         }
 
-        // IMPORTANT: Use 1-arg identityForIdentifier: so FBSceneManager assigns its own valid workspaceIdentifier!
-        FBSMutableSceneDefinition *def = [NSClassFromString(@"FBSMutableSceneDefinition") definition];
-        def.identity = [NSClassFromString(@"FBSSceneIdentity") identityForIdentifier:sceneID];
-        def.clientIdentity = clientID;
-        FBSSceneSpecification *spec = [NSClassFromString(@"UIApplicationSceneSpecification") specification];
-        def.specification = spec;
+        Class specCls = NSClassFromString(@"UIApplicationSceneSpecification");
+        FBSSceneSpecification *spec = (specCls && [specCls respondsToSelector:@selector(specification)])
+            ? [specCls specification] : [[specCls alloc] init];
 
-        FBSMutableSceneParameters *params = [NSClassFromString(@"FBSMutableSceneParameters") parametersForSpecification:spec];
-        [params setDisplay:mainDisp];
-        [params updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
-            [s setDisplayConfiguration:mainDisp];
-            [s setFrame:CGRectMake(0, 0, 390, 480)];
-            [s setInterfaceOrientation:UIInterfaceOrientationPortrait];
-            [s setForeground:YES];
-            if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
-            if ([s respondsToSelector:@selector(setEnhancedWindowingEnabled:)]) [s setEnhancedWindowingEnabled:YES];
-            if ([s respondsToSelector:@selector(setScreenBoundsIgnoresSceneOrientation:)]) [s setScreenBoundsIgnoresSceneOrientation:YES];
+        FBScene *created = [self.carAirWorkspace createScene:^(id<FBSceneCreating> maker) {
+            [maker setIdentifier:sceneID];
+            [maker setClientIdentity:clientID];
+            [maker setSpecification:spec];
         }];
 
-        FBScene *created = [mgr createSceneWithDefinition:def initialParameters:params];
-        CALog(@"createDirectPhoneSceneForBundleID(%@) -> scene=%@ (rbsID=%@)", bundleID, created.identifier, rbsID);
-        if (created && [created respondsToSelector:@selector(activateWithTransitionContext:)] && !created.isActive) {
+        if (created) {
+            [created configureParameters:^(FBSMutableSceneParameters *params) {
+                [params setDisplay:mainDisp];
+                [params updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+                    [s setDisplayConfiguration:mainDisp];
+                    [s setFrame:CGRectMake(0, 0, 390, 480)];
+                    [s setInterfaceOrientation:UIInterfaceOrientationPortrait];
+                    [s setForeground:YES];
+                    if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
+                    if ([s respondsToSelector:@selector(setStatusBarDisabled:)]) [s setStatusBarDisabled:YES];
+                    if ([s respondsToSelector:@selector(setEnhancedWindowingEnabled:)]) [s setEnhancedWindowingEnabled:YES];
+                    if ([s respondsToSelector:@selector(setScreenBoundsIgnoresSceneOrientation:)]) [s setScreenBoundsIgnoresSceneOrientation:YES];
+                    if ([s respondsToSelector:@selector(bls_setBlanked:)]) {
+                        [s bls_setBlanked:NO];
+                        [s bls_setLiveUpdating:YES];
+                    }
+                }];
+            }];
             [created activateWithTransitionContext:nil];
         }
+
+        CALog(@"FBSceneWorkspace createScene(%@) -> scene=%@ active=%d spec=%@ clientID=%@",
+              bundleID, created.identifier, created.isActive, spec, clientID);
         return created;
     } @catch (NSException *e) {
         CALog(@"createDirectPhoneSceneForBundleID(%@) exception: %@", bundleID, e);

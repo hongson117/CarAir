@@ -165,6 +165,22 @@
 - (id<UIScenePresenter>)createPresenterWithIdentifier:(NSString *)identifier priority:(NSInteger)priority;
 @end
 
+@protocol FBSceneCreating <NSObject>
+- (void)setIdentifier:(NSString *)identifier;
+- (void)setClientIdentity:(FBSSceneClientIdentity *)clientIdentity;
+- (void)setSpecification:(FBSSceneSpecification *)specification;
+@end
+
+@interface FBSceneWorkspace : NSObject
++ (instancetype)workspaceWithIdentifier:(NSString *)identifier;
+- (instancetype)initWithIdentifier:(NSString *)identifier;
+- (NSString *)identifier;
+- (NSArray<FBScene *> *)allScenes;
+- (FBScene *)sceneWithIdentifier:(NSString *)identifier;
+- (FBScene *)createScene:(void (^)(id<FBSceneCreating> maker))block;
+- (FBScene *)createSceneWithDefinition:(FBSSceneDefinition *)definition;
+@end
+
 @interface FBScene : NSObject
 @property (nonatomic, copy, readonly) NSString *identifier;
 @property (nonatomic, copy, readonly) NSString *workspaceIdentifier;
@@ -176,8 +192,11 @@
 @property (nonatomic, readonly, getter=isActive) BOOL active;
 @property (nonatomic, readonly) NSInteger contentState;
 - (UIScenePresentationManager *)uiPresentationManager;
+- (void)configureParameters:(void (^)(FBSMutableSceneParameters *params))block;
 - (void)updateSettingsWithBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)activateWithTransitionContext:(id)ctx;
+- (void)deactivateWithTransitionContext:(id)ctx;
+- (void)invalidate;
 @end
 
 @interface FBSceneManager : NSObject
