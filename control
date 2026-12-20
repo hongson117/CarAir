@@ -1,6 +1,6 @@
 Package: com.carair.tweak
 Name: CarAir
-Version: 1.0.3
+Version: 1.0.4
 Architecture: iphoneos-arm
 Description: Full CarPlay app bridge, split-screen multitasking (YouTube + Google Maps & any iOS apps), audio mixing, lock-screen keep-alive, and 16:9 on-device desk simulator for iOS 16 RootHide.
 Maintainer: CarAir Dev

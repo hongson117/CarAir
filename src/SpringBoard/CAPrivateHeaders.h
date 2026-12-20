@@ -62,9 +62,29 @@
 @property (nonatomic, copy) NSString *explanation;
 @end
 
-@interface RBSLaunchRequest : NSObject
-- (instancetype)initWithContext:(RBSLaunchContext *)context;
-- (BOOL)execute:(out id *)process error:(out NSError **)error;
+@interface FBProcessExecutionContext : NSObject
+- (instancetype)initWithIdentity:(RBSProcessIdentity *)identity;
+- (void)setIdentity:(RBSProcessIdentity *)identity;
+@end
+
+@interface FBMutableProcessExecutionContext : FBProcessExecutionContext
+@end
+
+@interface FBTransaction : NSObject
+- (void)begin;
+- (BOOL)isComplete;
+- (BOOL)isFailed;
+@end
+
+@interface FBApplicationUpdateScenesTransaction : FBTransaction
+- (instancetype)initWithProcessIdentity:(RBSProcessIdentity *)identity
+               executionContextProvider:(FBProcessExecutionContext * (^)(void))provider;
+- (instancetype)initWithApplicationBundleID:(NSString *)bundleID
+                   executionContextProvider:(FBProcessExecutionContext * (^)(void))provider;
+- (void)updateSceneWithIdentifier:(NSString *)identifier
+                       parameters:(FBSSceneParameters *)parameters
+                transitionContext:(id)transitionContext;
+- (void)setWaitsForSceneCommits:(BOOL)waits;
 @end
 
 @interface FBSSceneIdentity : NSObject <NSCopying>

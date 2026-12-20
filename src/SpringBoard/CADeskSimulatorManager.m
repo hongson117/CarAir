@@ -87,8 +87,9 @@
                                                      name:kCAPrefsChangedNotification
                                                    object:nil];
         [self updateFloatingPillVisibility];
-        if ([CAPrefs shared].enabled && [CAPrefs shared].deskSimulatorEnabled) {
-            [self presentSimulator];
+        // Reset deskSimulatorEnabled on fresh SpringBoard boot so user is never trapped in simulator at boot
+        if ([CAPrefs shared].deskSimulatorEnabled) {
+            [[CAPrefs shared] updateValue:@NO forKey:@"deskSimulatorEnabled"];
         }
     });
 }
