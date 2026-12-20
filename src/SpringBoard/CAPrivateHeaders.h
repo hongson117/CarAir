@@ -62,6 +62,8 @@
 @property (nonatomic, copy) NSString *explanation;
 @end
 
+@class FBSSceneParameters;
+
 @interface FBProcessExecutionContext : NSObject
 - (instancetype)initWithIdentity:(RBSProcessIdentity *)identity;
 - (void)setIdentity:(RBSProcessIdentity *)identity;
