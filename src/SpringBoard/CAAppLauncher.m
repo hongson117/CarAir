@@ -218,8 +218,7 @@
         }
     }
 
-    // 2. Also check FBSceneManager workspace (for scenes created directly by CarAir or DashBoard)
-    FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
+    // 3. Also enumerate FBSceneManager scenes
     if (!mgr) return nil;
 
     __block FBScene *bestScene = nil;
