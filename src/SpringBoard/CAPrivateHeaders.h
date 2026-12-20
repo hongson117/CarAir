@@ -52,6 +52,21 @@
 - (NSArray<FBProcess *> *)processesForBundleIdentifier:(NSString *)bundleID;
 @end
 
+@interface RBSProcessIdentity : NSObject
++ (instancetype)identityForEmbeddedApplicationIdentifier:(NSString *)bundleID;
+- (id)fbs_sceneClientIdentity;
+@end
+
+@interface RBSLaunchContext : NSObject
++ (instancetype)contextWithIdentity:(RBSProcessIdentity *)identity;
+@property (nonatomic, copy) NSString *explanation;
+@end
+
+@interface RBSLaunchRequest : NSObject
+- (instancetype)initWithContext:(RBSLaunchContext *)context;
+- (BOOL)execute:(out id *)process error:(out NSError **)error;
+@end
+
 @interface FBSSceneIdentity : NSObject <NSCopying>
 + (instancetype)identityForIdentifier:(NSString *)identifier;
 + (instancetype)identityForIdentifier:(NSString *)identifier workspaceIdentifier:(NSString *)workspaceID;
@@ -61,6 +76,7 @@
 
 @interface FBSSceneClientIdentity : NSObject <NSCopying>
 + (instancetype)identityForBundleID:(NSString *)bundleID;
++ (instancetype)identityForProcessIdentity:(RBSProcessIdentity *)processIdentity;
 - (NSString *)bundleIdentifier;
 @end
 
@@ -200,7 +216,31 @@
 
 @interface SBSceneManagerCoordinator : NSObject
 + (instancetype)sharedInstance;
++ (id)mainDisplaySceneManager;
 - (void)sceneManager:(id)manager interceptUpdateForScene:(FBScene *)scene withNewSettings:(UIMutableApplicationSceneSettings *)newSettings;
+@end
+
+@interface SBApplicationSceneHandle : NSObject
+- (SBApplication *)application;
+- (FBScene *)sceneIfExists;
+- (FBScene *)scene;
+@end
+
+@interface SBMainDisplaySceneManager : NSObject
+- (NSSet<SBApplicationSceneHandle *> *)externalApplicationSceneHandles;
+- (id)acquireIgnoreSuspendedUnderLockAssertionForSceneIdentifier:(NSString *)sceneID reason:(NSString *)reason;
+@end
+
+@interface SBBacklightController : NSObject
++ (instancetype)sharedInstance;
+- (BOOL)screenIsOn;
+- (void)turnOnScreenFullyWithBacklightSource:(NSInteger)source;
+@end
+
+@interface SBLockScreenManager : NSObject
++ (instancetype)sharedInstance;
+- (BOOL)isUILocked;
+- (BOOL)unlockUIFromSource:(int)source withOptions:(id)options;
 @end
 
 // CarKit & DashBoard (Build 20H364 verified)

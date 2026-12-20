@@ -35,6 +35,10 @@
 
 @implementation CASplitWorkspaceViewController
 
+- (BOOL)_canShowWhileLocked {
+    return YES;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:1.0];

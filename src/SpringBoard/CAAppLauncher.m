@@ -15,6 +15,7 @@
 @property (nonatomic, assign) CGRect originalFrame;
 @property (nonatomic, assign) UIInterfaceOrientation originalOrientation;
 @property (nonatomic, strong) FBSDisplayConfiguration *originalDisplayConfig;
+@property (nonatomic, strong) id underLockAssertion;
 @end
 
 @implementation CAHostedSceneRecord
@@ -183,6 +184,29 @@
 
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID {
     if (!bundleID.length) return nil;
+
+    // 1. Check SpringBoard's SBMainDisplaySceneManager handles first (where normal iOS 16 app scenes live!)
+    Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
+    if (coordCls && [coordCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
+        SBMainDisplaySceneManager *sbMgr = [coordCls mainDisplaySceneManager];
+        if ([sbMgr respondsToSelector:@selector(externalApplicationSceneHandles)]) {
+            NSSet<SBApplicationSceneHandle *> *handles = [sbMgr externalApplicationSceneHandles];
+            for (SBApplicationSceneHandle *h in handles) {
+                SBApplication *app = [h respondsToSelector:@selector(application)] ? [h application] : nil;
+                if ([app.bundleIdentifier isEqualToString:bundleID]) {
+                    FBScene *sc = [h respondsToSelector:@selector(sceneIfExists)] ? [h sceneIfExists] : nil;
+                    if (!sc && [h respondsToSelector:@selector(scene)]) {
+                        sc = [h scene];
+                    }
+                    if (sc && sc.isValid && [CAAppLauncher isPhoneApplicationScene:sc matchingBundleID:bundleID]) {
+                        return sc;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Also check FBSceneManager workspace (for scenes created directly by CarAir or DashBoard)
     FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
     if (!mgr) return nil;
 
@@ -190,8 +214,7 @@
     [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
         if ([CAAppLauncher isPhoneApplicationScene:scene matchingBundleID:bundleID]) {
             bestScene = scene;
-            // Prefer the "-default" primary scene if multiple exist
-            if ([scene.identifier hasSuffix:@"-default"]) {
+            if ([scene.identifier hasSuffix:@"-default"] || [scene.identifier hasPrefix:@"CarAirScene:"]) {
                 *stop = YES;
             }
         }
@@ -220,13 +243,12 @@
         return;
     }
 
-    if (attemptsLeft <= 0) {
-        // Last-resort: if process is running or scene exists at all, return scene or create canonical scene
+        if (attemptsLeft <= 0) {
         if (scene) {
             if (completion) completion(scene, nil);
             return;
         }
-        FBScene *created = [self createFallbackPhoneSceneForBundleID:bundleID];
+        FBScene *created = [self createDirectPhoneSceneForBundleID:bundleID];
         if (created) {
             if (completion) completion(created, nil);
         } else {
@@ -243,7 +265,7 @@
     });
 }
 
-- (FBScene *)createFallbackPhoneSceneForBundleID:(NSString *)bundleID {
+- (FBScene *)createDirectPhoneSceneForBundleID:(NSString *)bundleID {
     @try {
         FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
@@ -251,12 +273,46 @@
 
         NSString *sceneID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
         FBScene *existing = [mgr sceneWithIdentifier:sceneID];
-        if (existing) return existing;
+        if (existing && existing.isValid) return existing;
 
+        Class rbsCls = NSClassFromString(@"RBSProcessIdentity");
+        RBSProcessIdentity *rbsID = (rbsCls && [rbsCls respondsToSelector:@selector(identityForEmbeddedApplicationIdentifier:)])
+            ? [rbsCls identityForEmbeddedApplicationIdentifier:bundleID] : nil;
+
+        // Ensure the application process is spawned via RunningBoard even if device is locked
+        if (rbsID && ![self isProcessRunningForBundleID:bundleID]) {
+            Class ctxCls = NSClassFromString(@"RBSLaunchContext");
+            Class reqCls = NSClassFromString(@"RBSLaunchRequest");
+            if (ctxCls && reqCls && [ctxCls respondsToSelector:@selector(contextWithIdentity:)]) {
+                RBSLaunchContext *lctx = [ctxCls contextWithIdentity:rbsID];
+                if ([lctx respondsToSelector:@selector(setExplanation:)]) {
+                    lctx.explanation = @"CarAir Scene Host";
+                }
+                RBSLaunchRequest *lreq = [[reqCls alloc] initWithContext:lctx];
+                if ([lreq respondsToSelector:@selector(execute:error:)]) {
+                    id procHandle = nil;
+                    NSError *lerr = nil;
+                    BOOL launched = [lreq execute:&procHandle error:&lerr];
+                    CALog(@"RBSLaunchRequest(%@) -> ok=%d handle=%@ err=%@", bundleID, launched, procHandle, lerr);
+                }
+            }
+        }
+
+        FBSSceneClientIdentity *clientID = nil;
+        if (rbsID && [rbsID respondsToSelector:@selector(fbs_sceneClientIdentity)]) {
+            clientID = [rbsID fbs_sceneClientIdentity];
+        }
+        if (!clientID && rbsID) {
+            clientID = [NSClassFromString(@"FBSSceneClientIdentity") identityForProcessIdentity:rbsID];
+        }
+        if (!clientID) {
+            clientID = [NSClassFromString(@"FBSSceneClientIdentity") identityForBundleID:bundleID];
+        }
+
+        // IMPORTANT: Use 1-arg identityForIdentifier: so FBSceneManager assigns its own valid workspaceIdentifier!
         FBSMutableSceneDefinition *def = [NSClassFromString(@"FBSMutableSceneDefinition") definition];
-        def.identity = [NSClassFromString(@"FBSSceneIdentity") identityForIdentifier:sceneID
-                                                                 workspaceIdentifier:@"com.apple.SpringBoard.SceneWorkspace.Main"];
-        def.clientIdentity = [NSClassFromString(@"FBSSceneClientIdentity") identityForBundleID:bundleID];
+        def.identity = [NSClassFromString(@"FBSSceneIdentity") identityForIdentifier:sceneID];
+        def.clientIdentity = clientID;
         FBSSceneSpecification *spec = [NSClassFromString(@"UIApplicationSceneSpecification") specification];
         def.specification = spec;
 
@@ -264,15 +320,22 @@
         [params setDisplay:mainDisp];
         [params updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
             [s setDisplayConfiguration:mainDisp];
-            [s setFrame:CGRectMake(0, 0, 414, 736)];
+            [s setFrame:CGRectMake(0, 0, 390, 480)];
             [s setInterfaceOrientation:UIInterfaceOrientationPortrait];
             [s setForeground:YES];
+            if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
+            if ([s respondsToSelector:@selector(setEnhancedWindowingEnabled:)]) [s setEnhancedWindowingEnabled:YES];
+            if ([s respondsToSelector:@selector(setScreenBoundsIgnoresSceneOrientation:)]) [s setScreenBoundsIgnoresSceneOrientation:YES];
         }];
 
-        CALog(@"Creating fallback FBScene %@ for %@", sceneID, bundleID);
-        return [mgr createSceneWithDefinition:def initialParameters:params];
+        FBScene *created = [mgr createSceneWithDefinition:def initialParameters:params];
+        CALog(@"createDirectPhoneSceneForBundleID(%@) -> scene=%@ (rbsID=%@)", bundleID, created.identifier, rbsID);
+        if (created && [created respondsToSelector:@selector(activateWithTransitionContext:)] && !created.isActive) {
+            [created activateWithTransitionContext:nil];
+        }
+        return created;
     } @catch (NSException *e) {
-        CALog(@"createFallbackPhoneSceneForBundleID(%@) exception: %@", bundleID, e);
+        CALog(@"createDirectPhoneSceneForBundleID(%@) exception: %@", bundleID, e);
         return nil;
     }
 }
@@ -284,36 +347,37 @@
         return;
     }
 
+    // 1. Reuse existing SpringBoard or CarAir phone scene if already created
     FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
-    BOOL running = [self isProcessRunningForBundleID:bundleID];
-
-    if (existing && running) {
-        CALog(@"Reusing live phone FBScene %@ for %@", existing.identifier, bundleID);
+    if (existing) {
+        CALog(@"Found existing phone FBScene %@ for %@ (active=%d, pid=%d)",
+              existing.identifier, bundleID, existing.isActive, existing.clientProcess ? existing.clientProcess.pid : 0);
+        if ([existing respondsToSelector:@selector(activateWithTransitionContext:)] && !existing.isActive) {
+            @try { [existing activateWithTransitionContext:nil]; } @catch (__unused NSException *e) {}
+        }
+        [existing updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+            [s setForeground:YES];
+            if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
+        }];
         if (completion) completion(existing, nil);
         return;
     }
 
-    // Launch the app process via FBSystemService.
-    // If the canonical FBScene already exists (remnant/suspended), __ActivateSuspended spawns the process quietly without flashing main screen.
-    // If no FBScene exists yet (first open since boot), normal openApplication lets SpringBoard build its full SBDeviceApplicationSceneHandle cleanly.
-    NSDictionary *opts = existing ? @{ @"__ActivateSuspended": @YES } : @{};
-    CALog(@"Launching %@ via FBSystemService (existingScene=%@, opts=%@)", bundleID, existing.identifier, opts);
-
-    FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
-    if (sys && [sys respondsToSelector:@selector(openApplication:withOptions:originator:requestID:completion:)]) {
-        [sys openApplication:bundleID withOptions:opts originator:nil requestID:nil completion:^(NSError *err) {
-            if (err) {
-                CALog(@"FBSystemService openApplication(%@) error: %@ — retrying without suspended flag", bundleID, err);
-                if (opts.count > 0) {
-                    [sys openApplication:bundleID withOptions:@{} originator:nil requestID:nil completion:^(__unused NSError *err2) {}];
-                }
-            }
-        }];
-    } else {
-        [[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace] openApplicationWithBundleID:bundleID];
+    // 2. Direct FrontBoard + RunningBoard RBSProcessIdentity scene creation!
+    // Works even when iPhone is locked/screen off AND does not hijack the iPhone main screen workspace.
+    FBScene *directScene = [self createDirectPhoneSceneForBundleID:bundleID];
+    if (directScene) {
+        // Give RunningBoard 0.35s to spawn & handshake the client process
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (completion) completion(directScene, nil);
+        });
+        return;
     }
 
-    [self pollForSceneOfBundleID:bundleID attempts:25 completion:completion];
+    // 3. Fallback: launch via LSApplicationWorkspace if unlocked and poll
+    CALog(@"Direct FBScene creation returned nil for %@, falling back to LSApplicationWorkspace", bundleID);
+    [[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace] openApplicationWithBundleID:bundleID];
+    [self pollForSceneOfBundleID:bundleID attempts:20 completion:completion];
 }
 
 - (void)registerHostedScene:(FBScene *)scene
@@ -337,6 +401,17 @@
         rec.originalDisplayConfig = scene.settings.displayConfiguration
             ?: [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
         self.hostedRecords[scene.identifier] = rec;
+
+        Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
+        if (coordCls && [coordCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
+            SBMainDisplaySceneManager *sbMgr = [coordCls mainDisplaySceneManager];
+            if ([sbMgr respondsToSelector:@selector(acquireIgnoreSuspendedUnderLockAssertionForSceneIdentifier:reason:)]) {
+                @try {
+                    rec.underLockAssertion = [sbMgr acquireIgnoreSuspendedUnderLockAssertionForSceneIdentifier:scene.identifier
+                                                                                                        reason:@"CarAirHost"];
+                } @catch (__unused NSException *e) {}
+            }
+        }
     }
 
     rec.scene = scene;
@@ -348,6 +423,10 @@
 - (void)unregisterHostedScene:(FBScene *)scene restoreToMainScreen:(BOOL)restore {
     if (!scene || !scene.identifier.length) return;
     CAHostedSceneRecord *rec = self.hostedRecords[scene.identifier];
+    if (rec.underLockAssertion && [rec.underLockAssertion respondsToSelector:@selector(invalidate)]) {
+        @try { [rec.underLockAssertion performSelector:@selector(invalidate)]; } @catch (__unused NSException *e) {}
+        rec.underLockAssertion = nil;
+    }
     [self.hostedRecords removeObjectForKey:scene.identifier];
 
     if (restore && rec && scene.isValid) {

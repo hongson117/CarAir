@@ -11,12 +11,33 @@
 @end
 
 @implementation CAPassthroughWindow
+- (BOOL)_canShowWhileLocked {
+    return YES;
+}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self || hit == self.rootViewController.view) {
         return nil;
     }
     return hit;
+}
+@end
+
+@interface CADeskSimulatorWindow : UIWindow
+@end
+
+@implementation CADeskSimulatorWindow
+- (BOOL)_canShowWhileLocked {
+    return YES;
+}
+@end
+
+@interface CADeskHostViewController : UIViewController
+@end
+
+@implementation CADeskHostViewController
+- (BOOL)_canShowWhileLocked {
+    return YES;
 }
 @end
 
@@ -131,7 +152,7 @@
         self.floatingPillWindow.windowLevel = UIWindowLevelStatusBar + 35.0;
         self.floatingPillWindow.backgroundColor = [UIColor clearColor];
 
-        UIViewController *rootVC = [[UIViewController alloc] init];
+        UIViewController *rootVC = [[CADeskHostViewController alloc] init];
         rootVC.view.backgroundColor = [UIColor clearColor];
         self.floatingPillWindow.rootViewController = rootVC;
 
@@ -177,8 +198,28 @@
     }
 }
 
+- (void)wakeScreenIfNeeded {
+    Class blCls = NSClassFromString(@"SBBacklightController");
+    if (blCls && [blCls respondsToSelector:@selector(sharedInstance)]) {
+        SBBacklightController *bl = [blCls sharedInstance];
+        if ([bl respondsToSelector:@selector(turnOnScreenFullyWithBacklightSource:)]) {
+            [bl turnOnScreenFullyWithBacklightSource:1];
+        }
+    }
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    if (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)]) {
+        SBLockScreenManager *ls = [lsCls sharedInstance];
+        if ([ls respondsToSelector:@selector(isUILocked)] && [ls isUILocked]) {
+            if ([ls respondsToSelector:@selector(unlockUIFromSource:withOptions:)]) {
+                [ls unlockUIFromSource:1 withOptions:nil];
+            }
+        }
+    }
+}
+
 - (void)presentSimulator {
     if (self.isPresentingSimulator) return;
+    [self wakeScreenIfNeeded];
     self.presentingSimulator = YES;
     [self updateFloatingPillVisibility];
 
@@ -188,13 +229,13 @@
 
     UIWindowScene *ws = [self activeMainWindowScene];
     UIWindow *win = ws
-        ? [[UIWindow alloc] initWithWindowScene:ws]
-        : [[UIWindow alloc] initWithFrame:portraitBounds];
+        ? [[CADeskSimulatorWindow alloc] initWithWindowScene:ws]
+        : [[CADeskSimulatorWindow alloc] initWithFrame:portraitBounds];
     win.frame = portraitBounds;
-    win.windowLevel = UIWindowLevelStatusBar + 45.0;
+    win.windowLevel = UIWindowLevelAlert + 250.0;
     win.backgroundColor = [UIColor blackColor];
 
-    UIViewController *hostVC = [[UIViewController alloc] init];
+    UIViewController *hostVC = [[CADeskHostViewController alloc] init];
     hostVC.view.backgroundColor = [UIColor blackColor];
     win.rootViewController = hostVC;
 
@@ -360,6 +401,7 @@
 
 - (void)captureScreenshot {
     @autoreleasepool {
+        [self wakeScreenIfNeeded];
         UIImage *img = nil;
         UIImage *(*createScreenImg)(void) = (UIImage *(*)(void))dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
         if (createScreenImg) {
