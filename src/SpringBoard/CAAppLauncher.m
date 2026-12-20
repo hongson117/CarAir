@@ -30,6 +30,7 @@
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *iconCache;
 @property (nonatomic, strong) UIImage *cachedBrandIcon;
 @property (nonatomic, strong) NSMutableSet<id> *activeTransactions;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingAcquisitions;
 @end
 
 @implementation CAAppLauncher
@@ -51,6 +52,7 @@
         _iconCache = [[NSCache alloc] init];
         _iconCache.countLimit = 120;
         _activeTransactions = [NSMutableSet set];
+        _pendingAcquisitions = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -247,24 +249,29 @@
     return [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
 }
 
++ (NSUInteger)gpuLayerCountForScene:(FBScene *)scene {
+    if (!scene || !scene.isValid) return 0;
+    if ([scene respondsToSelector:@selector(layerManager)]) {
+        FBSceneLayerManager *lm = [scene layerManager];
+        if (lm && [lm respondsToSelector:@selector(layers)]) {
+            return lm.layers.count;
+        }
+    }
+    return 0;
+}
+
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID {
     if (!bundleID.length) return nil;
 
     FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
-    NSString *preferredID = [self preferredPhoneSceneIdentifierForBundleID:bundleID];
-    if (mgr && preferredID.length && [mgr respondsToSelector:@selector(sceneWithIdentifier:)]) {
-        FBScene *direct = [mgr sceneWithIdentifier:preferredID];
-        if (direct && direct.isValid && [CAAppLauncher isPhoneApplicationScene:direct matchingBundleID:bundleID]) {
-            return direct;
-        }
-    }
+    NSMutableOrderedSet<FBScene *> *candidates = [NSMutableOrderedSet orderedSet];
 
-    NSString *canonicalID = [NSString stringWithFormat:@"sceneID:%@-default", bundleID];
-    if (mgr && ![canonicalID isEqualToString:preferredID] && [mgr respondsToSelector:@selector(sceneWithIdentifier:)]) {
-        FBScene *direct = [mgr sceneWithIdentifier:canonicalID];
-        if (direct && direct.isValid) {
-            return direct;
-        }
+    if (mgr) {
+        [mgr enumerateScenesWithBlock:^(FBScene *scene, __unused BOOL *stop) {
+            if ([CAAppLauncher isPhoneApplicationScene:scene matchingBundleID:bundleID]) {
+                [candidates addObject:scene];
+            }
+        }];
     }
 
     Class coordCls = NSClassFromString(@"SBSceneManagerCoordinator");
@@ -276,29 +283,47 @@
                 SBApplication *app = [h respondsToSelector:@selector(application)] ? [h application] : nil;
                 if ([app.bundleIdentifier isEqualToString:bundleID]) {
                     FBScene *sc = [h respondsToSelector:@selector(sceneIfExists)] ? [h sceneIfExists] : nil;
-                    if (!sc && [h respondsToSelector:@selector(scene)]) {
-                        sc = [h scene];
-                    }
                     if (sc && sc.isValid && [CAAppLauncher isPhoneApplicationScene:sc matchingBundleID:bundleID]) {
-                        return sc;
+                        [candidates addObject:sc];
                     }
                 }
             }
         }
     }
 
-    if (!mgr) return nil;
+    if (candidates.count == 0) return nil;
+    if (candidates.count == 1) return candidates.firstObject;
 
-    __block FBScene *bestScene = nil;
-    [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
-        if ([CAAppLauncher isPhoneApplicationScene:scene matchingBundleID:bundleID]) {
-            bestScene = scene;
-            if ([scene.identifier isEqualToString:preferredID] || [scene.identifier hasSuffix:@"-default"]) {
-                *stop = YES;
+    // Multiple phone FBScenes exist for the same app (e.g. legacy persisted UUID scene + -default scene):
+    // ALWAYS pick the FBScene that actually owns live Metal/OpenGL GPU render layers (layers.count > 0),
+    // and destroy duplicate 0-layer blank scenes so Waze never shows a black canvas!
+    FBScene *best = nil;
+    NSInteger bestScore = -1;
+    for (FBScene *sc in candidates) {
+        NSUInteger layers = [CAAppLauncher gpuLayerCountForScene:sc];
+        NSInteger score = (NSInteger)(layers * 100)
+                        + ((sc.contentState == 2) ? 20 : 0)
+                        + ([sc.identifier hasSuffix:@"-default"] ? 5 : 0);
+        CALogInfo(@"SCENE", @"Candidate scene for %@: id=%@ layers=%lu contentState=%ld score=%ld",
+                  bundleID, sc.identifier, (unsigned long)layers, (long)sc.contentState, (long)score);
+        if (score > bestScore) {
+            bestScore = score;
+            best = sc;
+        }
+    }
+
+    if (best && mgr && [mgr respondsToSelector:@selector(destroyScene:withTransitionContext:)]) {
+        for (FBScene *sc in candidates) {
+            if (sc != best && [CAAppLauncher gpuLayerCountForScene:sc] == 0 && ![self isSceneActivelyHosted:sc]) {
+                CALogWarn(@"SCENE", @"Destroying duplicate 0-layer blank scene %@ for %@ (keeping live GPU scene %@)",
+                          sc.identifier, bundleID, best.identifier);
+                @try {
+                    [mgr destroyScene:sc.identifier withTransitionContext:nil];
+                } @catch (__unused NSException *e) {}
             }
         }
-    }];
-    return bestScene;
+    }
+    return best;
 }
 
 - (BOOL)isProcessRunningForBundleID:(NSString *)bundleID {
@@ -445,16 +470,37 @@
 
     FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
     if (existing && (existing.clientProcess.pid > 0 || [self isProcessRunningForBundleID:bundleID])) {
-        CALogInfo(@"SCENE", @"Reusing live phone FBScene %@ for %@ (contentState=%ld, pid=%d)",
-                  existing.identifier, bundleID, (long)existing.contentState,
+        NSUInteger layers = [CAAppLauncher gpuLayerCountForScene:existing];
+        CALogInfo(@"SCENE", @"Reusing live phone FBScene %@ for %@ (contentState=%ld, layers=%lu, pid=%d)",
+                  existing.identifier, bundleID, (long)existing.contentState, (unsigned long)layers,
                   existing.clientProcess ? existing.clientProcess.pid : 0);
         [existing updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
             [s setForeground:YES];
+            if ([s respondsToSelector:@selector(setDeactivationReasons:)]) [s setDeactivationReasons:0];
             if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
         }];
         if (completion) completion(existing, nil);
         return;
     }
+
+    // Coalesce concurrent cold-launch requests for the same bundleID so keep-alive and split-screen never race!
+    NSMutableArray *waiters = self.pendingAcquisitions[bundleID];
+    if (waiters) {
+        if (completion) [waiters addObject:[completion copy]];
+        CALogInfo(@"SCENE", @"Coalesced concurrent scene request for %@ (%lu waiters)", bundleID, (unsigned long)waiters.count);
+        return;
+    }
+    waiters = [NSMutableArray array];
+    if (completion) [waiters addObject:[completion copy]];
+    self.pendingAcquisitions[bundleID] = waiters;
+
+    void (^finishAll)(FBScene *, NSError *) = ^(FBScene *sc, NSError *err) {
+        NSArray *callbacks = [self.pendingAcquisitions[bundleID] copy];
+        [self.pendingAcquisitions removeObjectForKey:bundleID];
+        for (void (^cb)(FBScene *, NSError *) in callbacks) {
+            cb(sc, err);
+        }
+    };
 
     if (!existing && [self isProcessRunningForBundleID:bundleID]) {
         FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
@@ -462,14 +508,14 @@
             CALogWarn(@"SCENE", @"Terminating headless process %@ before clean FBApplicationUpdateScenesTransaction bootstrap...", bundleID);
             [sys terminateApplication:bundleID forReason:0 andReport:NO withDescription:@"CarAir scene bootstrap" completion:^{
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self startSceneTransactionForBundleID:bundleID completion:completion];
+                    [self startSceneTransactionForBundleID:bundleID completion:finishAll];
                 });
             }];
             return;
         }
     }
 
-    [self startSceneTransactionForBundleID:bundleID completion:completion];
+    [self startSceneTransactionForBundleID:bundleID completion:finishAll];
 }
 
 - (CAHostedSceneRecord *)ensureRecordForScene:(FBScene *)scene {

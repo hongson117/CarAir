@@ -42,6 +42,23 @@ interceptUpdateForScene:(FBScene *)scene
 
 %end
 
+// Prevent SpringBoard from spawning a 2nd multi-window UUID UIWindowScene for single-map-engine apps like Waze Mod!
+// Waze's C++ Metal/OpenGL map renderer is a process singleton that binds to ONE UIWindowScene; forcing supportsMultiwindow=NO
+// ensures SpringBoard Home Screen and CarAir always share the exact same single FBScene with live map rendering.
+%hook SBApplicationInfo
+
+- (BOOL)supportsMultiwindow {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].forcePhoneModeForNavApps) {
+        NSString *bid = [self respondsToSelector:@selector(bundleIdentifier)] ? [self bundleIdentifier] : nil;
+        if ([bid isEqualToString:@"com.waze.iphone"] || [bid.lowercaseString containsString:@"waze"]) {
+            return NO;
+        }
+    }
+    return %orig;
+}
+
+%end
+
 %hook FBScene
 
 - (void)updateSettings:(FBSSceneSettings *)settings

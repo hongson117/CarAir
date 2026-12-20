@@ -318,9 +318,100 @@ static BOOL CAChainMethodSafely(const char *clsName, const char *selName, const 
     return (prev != NULL);
 }
 
+static void CAReattachWazeMainWindowToActiveSceneIfNeeded(UIScene *activatingScene, NSString *triggerTag) {
+    if (!gIsWazeApp) return;
+    if (![activatingScene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *targetWS = (UIWindowScene *)activatingScene;
+    if (![targetWS.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) return;
+
+    // Inspect whether targetWS already has Waze's main map root window (non-empty rootViewController)
+    UIWindow *existingRootWin = nil;
+    for (UIWindow *w in targetWS.windows) {
+        if (!w.hidden && w.rootViewController != nil && w.bounds.size.width > 100) {
+            existingRootWin = w;
+            break;
+        }
+    }
+    if (existingRootWin) {
+        CALogInfo(@"WAZE", @"Waze UIWindowScene active (%@): id=%@ state=%ld windows=%lu rootVC=%@ bounds=%@",
+                  triggerTag,
+                  targetWS.session.persistentIdentifier,
+                  (long)targetWS.activationState,
+                  (unsigned long)targetWS.windows.count,
+                  NSStringFromClass([existingRootWin.rootViewController class]),
+                  NSStringFromCGRect(existingRootWin.bounds));
+        return;
+    }
+
+    // Target UIWindowScene has NO root map window (classic multi-scene black-map bug where Waze's singleton
+    // C++ Metal/OpenGL map window is still bound to an earlier UIWindowScene!). Search other scenes and migrate it!
+    UIWindow *donorMapWin = nil;
+    NSMutableArray<UIWindow *> *extraDonorWindows = [NSMutableArray array];
+    UIWindowScene *donorScene = nil;
+
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (sc == targetWS || ![sc isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)sc;
+        if (![ws.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) continue;
+        for (UIWindow *w in ws.windows) {
+            if (w.rootViewController != nil) {
+                if (!donorMapWin) {
+                    donorMapWin = w;
+                    donorScene = ws;
+                } else {
+                    [extraDonorWindows addObject:w];
+                }
+            }
+        }
+    }
+
+    if (donorMapWin) {
+        CALogWarn(@"WAZE", @"Detected blank Waze UIWindowScene (%@) while map window (%@) lived on %@! Migrating Metal/OpenGL map window -> active scene!",
+                  targetWS.session.persistentIdentifier,
+                  NSStringFromClass([donorMapWin.rootViewController class]),
+                  donorScene.session.persistentIdentifier);
+        donorMapWin.windowScene = targetWS;
+        donorMapWin.frame = targetWS.coordinateSpace.bounds;
+        donorMapWin.hidden = NO;
+        [donorMapWin makeKeyAndVisible];
+        for (UIWindow *ew in extraDonorWindows) {
+            ew.windowScene = targetWS;
+        }
+        [donorMapWin setNeedsLayout];
+        [donorMapWin layoutIfNeeded];
+    } else {
+        CALogWarn(@"WAZE", @"Waze UIWindowScene (%@) has 0 root windows and no donor scene yet (totalScenes=%lu)",
+                  targetWS.session.persistentIdentifier,
+                  (unsigned long)[UIApplication sharedApplication].connectedScenes.count);
+    }
+}
+
+static void CAInstallWazeSceneMapGuard(void) {
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:UISceneWillEnterForegroundNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        CAReattachWazeMainWindowToActiveSceneIfNeeded(note.object, @"WillEnterForeground");
+    }];
+    [nc addObserverForName:UISceneDidActivateNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        CAReattachWazeMainWindowToActiveSceneIfNeeded(note.object, @"DidActivate");
+    }];
+}
+
 static void CAInstallWazeModCompatibleHooks(void) {
+    CAInstallWazeSceneMapGuard();
     // Delay 1.5s on main queue so embedded WazeMod.framework finishes its own _install first, then we chain cleanly!
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]] &&
+                sc.activationState == UISceneActivationStateForegroundActive) {
+                CAReattachWazeMainWindowToActiveSceneIfNeeded(sc, @"StartupCheck");
+            }
+        }
         // Also pre-seed WazeMod.hud.host to localhost:49722/hlp ONLY if user has not set a custom Wi-Fi HUD IP
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         NSString *existingHud = [ud stringForKey:@"WazeMod.hud.host"];
@@ -459,9 +550,15 @@ static void CAInstallWazeModCompatibleHooks(void) {
     NSString *adjCat = category;
     AVAudioSessionCategoryOptions adjOpts = options;
     CAAdjustAudioCategoryAndOptions(&adjCat, &adjOpts);
+    AVAudioSessionRouteSharingPolicy adjPolicy = policy;
+    // Apple forbids combining LongFormAudio/LongFormVideo routeSharingPolicy with MixWithOthers (-50); reset to Default
+    if ((adjOpts & AVAudioSessionCategoryOptionMixWithOthers) != 0 &&
+        adjPolicy != AVAudioSessionRouteSharingPolicyDefault) {
+        adjPolicy = AVAudioSessionRouteSharingPolicyDefault;
+    }
     NSError *localErr = nil;
-    BOOL ok = %orig(adjCat, mode, policy, adjOpts, &localErr);
-    if (!ok && adjOpts != options) {
+    BOOL ok = %orig(adjCat, mode, adjPolicy, adjOpts, &localErr);
+    if (!ok && (adjOpts != options || adjPolicy != policy)) {
         CALogWarn(@"AUDIO", @"AVAudioSession setCategory:mode:policy:options: failed (%@) — falling back", localErr);
         return %orig(category, mode, policy, options, outError);
     }

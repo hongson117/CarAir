@@ -67,6 +67,8 @@ jobs:
           cat repo_dist/Release
 
       - name: Publish Sileo Repository Branch (sileo-repo)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd repo_dist
           git init -b sileo-repo

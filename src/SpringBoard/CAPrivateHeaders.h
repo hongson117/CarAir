@@ -205,6 +205,10 @@
 - (FBScene *)createSceneWithDefinition:(FBSSceneDefinition *)definition;
 @end
 
+@interface FBSceneLayerManager : NSObject
+@property (nonatomic, readonly) NSOrderedSet *layers;
+@end
+
 @interface FBScene : NSObject
 @property (nonatomic, copy, readonly) NSString *identifier;
 @property (nonatomic, copy, readonly) NSString *workspaceIdentifier;
@@ -212,6 +216,7 @@
 @property (nonatomic, readonly) FBSSceneSpecification *specification;
 @property (nonatomic, readonly) FBSSceneSettings *settings;
 @property (nonatomic, readonly) FBProcess *clientProcess;
+@property (nonatomic, readonly) FBSceneLayerManager *layerManager;
 @property (nonatomic, readonly, getter=isValid) BOOL valid;
 @property (nonatomic, readonly, getter=isActive) BOOL active;
 @property (nonatomic, readonly) NSInteger contentState;
@@ -248,6 +253,8 @@
 
 @interface SBApplicationInfo : NSObject
 @property (nonatomic, copy, readonly) NSString *displayName;
+- (NSString *)bundleIdentifier;
+- (BOOL)supportsMultiwindow;
 @end
 
 @interface SBApplication : NSObject

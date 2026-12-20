@@ -372,12 +372,16 @@
     self.simulatorWindow = win;
 
     [[CAIPCBridge shared] setGPSFallbackActive:YES];
-    if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
-        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
-    }
-
     [workspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
                                  right:[CAPrefs shared].rightBundleID];
+
+    if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.isPresentingSimulator) {
+                [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
+            }
+        });
+    }
 
     CALogInfo(@"CARPLAY", @"Presented 16:9 CarAir Desk Simulator (stage=%.0fx%.0f, wazeBubble=%d).",
               landW, landH, [CAPrefs shared].wazeBubbleEnabled);
