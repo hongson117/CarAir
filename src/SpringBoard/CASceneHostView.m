@@ -1,0 +1,288 @@
+#import "CASceneHostView.h"
+#import "CAAppLauncher.h"
+#import "CAPrefs.h"
+#import "CALogger.h"
+
+@interface CASceneHostView ()
+@property (nonatomic, copy, readwrite) NSString *bundleID;
+@property (nonatomic, strong, readwrite) FBScene *hostedScene;
+@property (nonatomic, strong) id<UIScenePresenter> presenter;
+@property (nonatomic, weak) UIView *presentationView;
+@property (nonatomic, strong) UIView *placeholderOverlay;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UIButton *retryButton;
+@property (nonatomic, assign) CGRect lastAppliedLogicalFrame;
+@property (nonatomic, assign) NSUInteger loadGeneration;
+@end
+
+@implementation CASceneHostView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.09 alpha:1.0];
+        self.clipsToBounds = YES;
+        self.layer.cornerRadius = 10.0;
+        if (@available(iOS 13.0, *)) {
+            self.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        [self setupPlaceholderUI];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self teardownHostedSceneAndRestore:YES];
+}
+
+- (void)setupPlaceholderUI {
+    _placeholderOverlay = [[UIView alloc] initWithFrame:self.bounds];
+    _placeholderOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _placeholderOverlay.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.11 alpha:1.0];
+
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.layer.cornerRadius = 13.0;
+    _iconView.clipsToBounds = YES;
+    _iconView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    if (@available(iOS 13.0, *)) {
+        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.color = [UIColor whiteColor];
+    } else {
+        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+    }
+    _spinner.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _statusLabel = [[UILabel alloc] init];
+    _statusLabel.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
+    _statusLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _statusLabel.textAlignment = NSTextAlignmentCenter;
+    _statusLabel.numberOfLines = 2;
+    _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_retryButton setTitle:@"Mở lại ứng dụng" forState:UIControlStateNormal];
+    [_retryButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _retryButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _retryButton.backgroundColor = [UIColor colorWithRed:0.16 green:0.52 blue:0.96 alpha:1.0];
+    _retryButton.layer.cornerRadius = 8.0;
+    _retryButton.contentEdgeInsets = UIEdgeInsetsMake(6, 14, 6, 14);
+    _retryButton.hidden = YES;
+    _retryButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_retryButton addTarget:self action:@selector(handleRetryTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    [_placeholderOverlay addSubview:_iconView];
+    [_placeholderOverlay addSubview:_spinner];
+    [_placeholderOverlay addSubview:_statusLabel];
+    [_placeholderOverlay addSubview:_retryButton];
+    [self addSubview:_placeholderOverlay];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_iconView.centerXAnchor constraintEqualToAnchor:_placeholderOverlay.centerXAnchor],
+        [_iconView.centerYAnchor constraintEqualToAnchor:_placeholderOverlay.centerYAnchor constant:-32],
+        [_iconView.widthAnchor constraintEqualToConstant:54],
+        [_iconView.heightAnchor constraintEqualToConstant:54],
+
+        [_spinner.centerXAnchor constraintEqualToAnchor:_placeholderOverlay.centerXAnchor],
+        [_spinner.topAnchor constraintEqualToAnchor:_iconView.bottomAnchor constant:12],
+
+        [_statusLabel.centerXAnchor constraintEqualToAnchor:_placeholderOverlay.centerXAnchor],
+        [_statusLabel.topAnchor constraintEqualToAnchor:_spinner.bottomAnchor constant:8],
+        [_statusLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_placeholderOverlay.leadingAnchor constant:12],
+        [_statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_placeholderOverlay.trailingAnchor constant:-12],
+
+        [_retryButton.centerXAnchor constraintEqualToAnchor:_placeholderOverlay.centerXAnchor],
+        [_retryButton.topAnchor constraintEqualToAnchor:_statusLabel.bottomAnchor constant:10]
+    ]];
+}
+
+- (void)handleRetryTapped {
+    if (self.bundleID.length) {
+        NSString *bid = self.bundleID;
+        [self teardownHostedSceneAndRestore:NO];
+        [self loadAppWithBundleID:bid];
+    }
+}
+
+- (void)loadAppWithBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    if ([self.bundleID isEqualToString:bundleID] && self.hostedScene.isValid && self.presenter && !self.presenter.isInvalidated) {
+        [self refreshSceneGeometryForce:YES];
+        return;
+    }
+
+    [self teardownHostedSceneAndRestore:YES];
+    self.bundleID = bundleID;
+    self.loadGeneration++;
+    NSUInteger gen = self.loadGeneration;
+
+    NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:bundleID];
+    self.iconView.image = [[CAAppLauncher shared] iconForBundleID:bundleID];
+    self.statusLabel.text = [NSString stringWithFormat:@"Đang mở %@...", appName];
+    self.retryButton.hidden = YES;
+    self.placeholderOverlay.hidden = NO;
+    [self.spinner startAnimating];
+
+    __weak typeof(self) weakSelf = self;
+    [[CAAppLauncher shared] acquirePhoneSceneForBundleID:bundleID completion:^(FBScene *scene, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.loadGeneration != gen) return;
+
+        [strongSelf.spinner stopAnimating];
+        if (!scene || error) {
+            CALog(@"CASceneHostView failed to acquire scene for %@: %@", bundleID, error);
+            strongSelf.statusLabel.text = [NSString stringWithFormat:@"Không mở được %@\n%@", appName, error.localizedDescription ?: @""];
+            strongSelf.retryButton.hidden = NO;
+            return;
+        }
+        [strongSelf attachToScene:scene];
+    }];
+}
+
+- (void)attachToScene:(FBScene *)scene {
+    if (!scene || !scene.isValid) return;
+    self.hostedScene = scene;
+    self.lastAppliedLogicalFrame = CGRectZero;
+
+    UIScenePresentationManager *pm = [scene respondsToSelector:@selector(uiPresentationManager)]
+        ? [scene uiPresentationManager] : nil;
+    if (!pm) {
+        CALog(@"Scene %@ has nil uiPresentationManager", scene.identifier);
+        self.statusLabel.text = @"Không lấy được Scene Presenter";
+        self.retryButton.hidden = NO;
+        return;
+    }
+
+    NSString *presID = [NSString stringWithFormat:@"CarAir-%@-%p-%u",
+                        self.bundleID ?: @"app", self, arc4random_uniform(99999)];
+    id<UIScenePresenter> pres = nil;
+    if ([pm respondsToSelector:@selector(createPresenterWithIdentifier:priority:)]) {
+        pres = [pm createPresenterWithIdentifier:presID priority:1000];
+    } else {
+        pres = [pm createPresenterWithIdentifier:presID];
+    }
+
+    if (!pres) {
+        CALog(@"createPresenter returned nil for %@", scene.identifier);
+        self.statusLabel.text = @"Presenter bận, chạm để thử lại";
+        self.retryButton.hidden = NO;
+        return;
+    }
+
+    [pres modifyPresentationContext:^(UIMutableScenePresentationContext *ctx) {
+        if ([ctx respondsToSelector:@selector(setAppearanceStyle:)]) {
+            [ctx setAppearanceStyle:2];
+        }
+        if ([ctx respondsToSelector:@selector(setClippingDisabled:)]) {
+            [ctx setClippingDisabled:NO];
+        }
+        if ([ctx respondsToSelector:@selector(setBackgroundColorWhileHosting:)]) {
+            [ctx setBackgroundColorWhileHosting:[UIColor blackColor]];
+        }
+        if ([ctx respondsToSelector:@selector(setBackgroundColorWhileNotHosting:)]) {
+            [ctx setBackgroundColorWhileNotHosting:[UIColor blackColor]];
+        }
+    }];
+
+    [pres activate];
+    self.presenter = pres;
+
+    UIView *pView = pres.presentationView;
+    if (pView) {
+        [self insertSubview:pView belowSubview:self.placeholderOverlay];
+        self.presentationView = pView;
+    }
+
+    [self refreshSceneGeometryForce:YES];
+
+    // Hide loading overlay smoothly once attached
+    [UIView animateWithDuration:0.20 animations:^{
+        self.placeholderOverlay.alpha = 0.0;
+    } completion:^(__unused BOOL finished) {
+        if (self.hostedScene) {
+            self.placeholderOverlay.hidden = YES;
+            self.placeholderOverlay.alpha = 1.0;
+        }
+    }];
+
+    CALog(@"Attached presenter %@ to scene %@ (bounds=%@)",
+          presID, scene.identifier, NSStringFromCGRect(self.bounds));
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.placeholderOverlay.frame = self.bounds;
+    [self refreshSceneGeometryForce:NO];
+}
+
+- (void)refreshSceneGeometryForce:(BOOL)force {
+    if (!self.hostedScene || !self.hostedScene.isValid || !self.presentationView) return;
+    CGRect b = self.bounds;
+    if (b.size.width < 40.0 || b.size.height < 40.0) return;
+
+    CGFloat scale = [CAPrefs shared].contentScale;
+    if (scale < 0.65 || scale > 1.15) scale = 0.85;
+
+    CGFloat logicalW = round(b.size.width / scale);
+    CGFloat logicalH = round(b.size.height / scale);
+    CGRect logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+
+    // Position and scale the _UIScenePresentationView cleanly in view center
+    self.presentationView.transform = CGAffineTransformIdentity;
+    self.presentationView.bounds = logicalFrame;
+    self.presentationView.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
+    self.presentationView.transform = CGAffineTransformMakeScale(scale, scale);
+
+    if (!force && CGRectEqualToRect(self.lastAppliedLogicalFrame, logicalFrame)) {
+        return;
+    }
+    self.lastAppliedLogicalFrame = logicalFrame;
+
+    FBSDisplayConfiguration *disp = self.targetDisplayConfiguration
+        ?: [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
+
+    // Use Portrait (1) coordinate orientation with setScreenBoundsIgnoresSceneOrientation:YES & setEnhancedWindowingEnabled:YES
+    // so client UIKit renders upright {0, 0, logicalW, logicalH} without double-90-degree layer rotation!
+    UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
+
+    [[CAAppLauncher shared] registerHostedScene:self.hostedScene
+                                    targetFrame:logicalFrame
+                                    orientation:targetOrientation
+                           displayConfiguration:disp];
+
+    FBScene *sc = self.hostedScene;
+    @try {
+        [sc updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+            [[CAAppLauncher shared] applyHostedOverrideIfNeededForScene:sc mutableSettings:s];
+        }];
+    } @catch (NSException *e) {
+        CALog(@"updateSettingsWithBlock(%@) exception: %@", sc.identifier, e);
+    }
+}
+
+- (void)teardownHostedSceneAndRestore:(BOOL)restore {
+    self.loadGeneration++;
+    if (self.presentationView) {
+        [self.presentationView removeFromSuperview];
+        self.presentationView = nil;
+    }
+    if (self.presenter) {
+        @try {
+            [self.presenter deactivate];
+            [self.presenter invalidate];
+        } @catch (__unused NSException *e) {}
+        self.presenter = nil;
+    }
+    if (self.hostedScene) {
+        FBScene *oldScene = self.hostedScene;
+        self.hostedScene = nil;
+        [[CAAppLauncher shared] unregisterHostedScene:oldScene restoreToMainScreen:restore];
+    }
+    self.lastAppliedLogicalFrame = CGRectZero;
+    self.bundleID = nil;
+}
+
+@end

@@ -3,16 +3,17 @@
 #include <notify.h>
 
 NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
-NSString * const kCADeskToggleNotification   = @"com.carair.desk.toggle";
-NSString * const kCARuntimeDumpNotification  = @"com.carair.runtime.dump";
 
 @interface CAPrefs ()
 @property (nonatomic, readwrite) BOOL enabled;
 @property (nonatomic, readwrite) BOOL deskSimulatorEnabled;
+@property (nonatomic, readwrite) BOOL showFloatingDeskButton;
 @property (nonatomic, readwrite) BOOL audioMixEnabled;
 @property (nonatomic, readwrite) BOOL keepAliveWhenLocked;
+@property (nonatomic, readwrite) BOOL forcePhoneModeForNavApps;
 @property (nonatomic, readwrite) BOOL showDiagnosticHUD;
 @property (nonatomic, readwrite) CGFloat splitRatio;
+@property (nonatomic, readwrite) CGFloat contentScale;
 @property (nonatomic, copy, readwrite) NSString *leftBundleID;
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *bridgedBundleIDs;
@@ -47,6 +48,21 @@ NSString * const kCARuntimeDumpNotification  = @"com.carair.runtime.dump";
     return self;
 }
 
++ (NSArray<NSString *> *)defaultStarterBundleIDs {
+    return @[
+        @"com.google.ios.youtube",
+        @"com.google.Maps",
+        @"com.apple.mobilesafari",
+        @"com.facebook.Facebook",
+        @"com.facebook.Messenger",
+        @"ph.telegra.Telegraph",
+        @"com.wuziqi.SenPlayer",
+        @"com.mac.utility.media.hub",
+        @"com.na.istb",
+        @"com.google.gemini"
+    ];
+}
+
 - (void)reload {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:[CAPrefs prefsPath]] ?: @{};
 
@@ -56,19 +72,30 @@ NSString * const kCARuntimeDumpNotification  = @"com.carair.runtime.dump";
     NSNumber *desk = dict[@"deskSimulatorEnabled"];
     self.deskSimulatorEnabled = (desk != nil) ? desk.boolValue : NO;
 
+    NSNumber *floatBtn = dict[@"showFloatingDeskButton"];
+    self.showFloatingDeskButton = (floatBtn != nil) ? floatBtn.boolValue : YES;
+
     NSNumber *mix = dict[@"audioMixEnabled"];
     self.audioMixEnabled = (mix != nil) ? mix.boolValue : YES;
 
     NSNumber *lockKeep = dict[@"keepAliveWhenLocked"];
     self.keepAliveWhenLocked = (lockKeep != nil) ? lockKeep.boolValue : YES;
 
+    NSNumber *forcePhone = dict[@"forcePhoneModeForNavApps"];
+    self.forcePhoneModeForNavApps = (forcePhone != nil) ? forcePhone.boolValue : YES;
+
     NSNumber *hud = dict[@"showDiagnosticHUD"];
-    self.showDiagnosticHUD = (hud != nil) ? hud.boolValue : YES;
+    self.showDiagnosticHUD = (hud != nil) ? hud.boolValue : NO;
 
     NSNumber *ratio = dict[@"splitRatio"];
     CGFloat r = (ratio != nil) ? (CGFloat)ratio.doubleValue : 0.50;
-    if (r < 0.25 || r > 0.75) r = 0.50;
+    if (r < 0.28 || r > 0.72) r = 0.50;
     self.splitRatio = r;
+
+    NSNumber *scale = dict[@"contentScale"];
+    CGFloat sc = (scale != nil) ? (CGFloat)scale.doubleValue : 0.85;
+    if (sc < 0.65 || sc > 1.15) sc = 0.85;
+    self.contentScale = sc;
 
     NSString *left = dict[@"leftBundleID"];
     self.leftBundleID = ([left isKindOfClass:[NSString class]] && left.length > 0)
@@ -78,26 +105,36 @@ NSString * const kCARuntimeDumpNotification  = @"com.carair.runtime.dump";
     self.rightBundleID = ([right isKindOfClass:[NSString class]] && right.length > 0)
         ? right : @"com.google.Maps";
 
-    NSArray *apps = dict[@"bridgedBundleIDs"];
-    NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSetWithArray:@[
-        @"com.google.ios.youtube",
-        @"com.google.Maps"
-    ]];
-    if (self.leftBundleID.length) [set addObject:self.leftBundleID];
-    if (self.rightBundleID.length) [set addObject:self.rightBundleID];
-    if ([apps isKindOfClass:[NSArray class]]) {
-        for (id item in apps) {
+    NSArray *savedApps = dict[@"bridgedBundleIDs"];
+    NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSet];
+    if ([savedApps isKindOfClass:[NSArray class]] && savedApps.count > 0) {
+        for (id item in savedApps) {
             if ([item isKindOfClass:[NSString class]] && [(NSString *)item length] > 0) {
                 [set addObject:item];
             }
         }
+    } else {
+        [set addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
     }
+    if (self.leftBundleID.length) [set addObject:self.leftBundleID];
+    if (self.rightBundleID.length) [set addObject:self.rightBundleID];
     self.bridgedBundleIDs = set.array;
 }
 
 - (BOOL)isAppBridged:(NSString *)bundleID {
     if (!bundleID.length) return NO;
     return [self.bridgedBundleIDs containsObject:bundleID];
+}
+
+- (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged {
+    if (!bundleID.length) return;
+    NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSetWithArray:self.bridgedBundleIDs ?: @[]];
+    if (bridged) {
+        [set addObject:bundleID];
+    } else {
+        [set removeObject:bundleID];
+    }
+    [self updateValue:set.array forKey:@"bridgedBundleIDs"];
 }
 
 - (void)updateValue:(id)value forKey:(NSString *)key {

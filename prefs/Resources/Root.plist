@@ -8,7 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>CarAir — Chia Đôi Màn Hình &amp; Giả Lập</string>
+			<string>CarAir — Cầu Nối Ứng Dụng &amp; Chia Đôi CarPlay</string>
+			<key>footerText</key>
+			<string>Đưa mọi ứng dụng iOS lên CarPlay, mở giao diện cảm ứng đầy đủ và chạy song song 2 ứng dụng trên cùng màn hình.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -20,33 +22,142 @@
 			<key>key</key>
 			<string>enabled</string>
 			<key>label</key>
-			<string>Bật CarAir</string>
+			<string>Kích hoạt CarAir</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Chọn ứng dụng đưa lên CarPlay</string>
+			<key>detail</key>
+			<string>CABridgedAppsPickerController</string>
+			<key>isController</key>
+			<true/>
+			<key>get</key>
+			<string>bridgedAppsCountString:</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>
-			<string>deskSimulatorEnabled</string>
+			<string>forcePhoneModeForNavApps</string>
 			<key>label</key>
-			<string>Giả lập CarPlay ngay trên iPhone</string>
+			<string>Ép giao diện cảm ứng đầy đủ (Maps/Zalo)</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Chia Đôi Màn Hình (Split-Screen)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Ứng dụng Khung Trái mặc định</string>
+			<key>detail</key>
+			<string>CALeftAppPickerController</string>
+			<key>isController</key>
+			<true/>
+			<key>get</key>
+			<string>leftAppNameString:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Ứng dụng Khung Phải mặc định</string>
+			<key>detail</key>
+			<string>CARightAppPickerController</string>
+			<key>isController</key>
+			<true/>
+			<key>get</key>
+			<string>rightAppNameString:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<real>0.5</real>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>splitRatio</string>
+			<key>validTitles</key>
+			<array>
+				<string>40 : 60</string>
+				<string>50 : 50</string>
+				<string>60 : 40</string>
+				<string>70 : 30</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<real>0.4</real>
+				<real>0.5</real>
+				<real>0.6</real>
+				<real>0.7</real>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<real>0.85</real>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>contentScale</string>
+			<key>validTitles</key>
+			<array>
+				<string>Thu 75%</string>
+				<string>Chuẩn 85%</string>
+				<string>Gốc 100%</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<real>0.75</real>
+				<real>0.85</real>
+				<real>1.0</real>
+			</array>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Giả Lập CarPlay Tại Bàn (Không Cần Ô Tô)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>showFloatingDeskButton</string>
+			<key>label</key>
+			<string>Hiện nút nổi "◫ CarAir" trên màn iPhone</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>Bật / Tắt nhanh màn Giả lập</string>
+			<string>Mở / Đóng màn Giả lập CarPlay ngay</string>
 			<key>action</key>
 			<string>toggleDeskSimulator</string>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Âm Thanh &amp; Chạy Nền</string>
+			<string>Âm Thanh &amp; Khoá Màn Hình</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -76,19 +187,30 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<true/>
+			<false/>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>
 			<string>showDiagnosticHUD</string>
 			<key>label</key>
-			<string>Hiện thanh trạng thái chẩn đoán trên xe</string>
+			<string>Hiện thông số màn hình trên ô tô</string>
 		</dict>
+
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Hệ Thống</string>
+			<string>Chẩn Đoán &amp; Hệ Thống</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>Xem nhật ký CarAir.log</string>
+			<key>detail</key>
+			<string>CALogViewerViewController</string>
+			<key>isController</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -1,4 +1,6 @@
 #import "CARootListController.h"
+#import "CAAppPickerViewController.h"
+#import "CALogViewerViewController.h"
 #import <Preferences/PSSpecifier.h>
 #import "CAPrefs.h"
 #import "CALogger.h"
@@ -17,6 +19,12 @@ extern char **environ;
     return _specifiers;
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [[CAPrefs shared] reload];
+    [self reloadSpecifiers];
+}
+
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:[CAPrefs prefsPath]] ?: @{};
     NSString *key = [specifier propertyForKey:@"key"];
@@ -33,9 +41,42 @@ extern char **environ;
     }
 }
 
+- (NSString *)bridgedAppsCountString:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    return [NSString stringWithFormat:@"%lu app", (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
+}
+
+- (NSString *)leftAppNameString:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    return [[CAPrefs shared].leftBundleID componentsSeparatedByString:@"."].lastObject ?: @"YouTube";
+}
+
+- (NSString *)rightAppNameString:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    return [[CAPrefs shared].rightBundleID componentsSeparatedByString:@"."].lastObject ?: @"Maps";
+}
+
+- (void)openBridgedAppsPicker {
+    CAAppPickerViewController *vc = [[CAAppPickerViewController alloc] initWithMode:CAPickerModeMultiBridgedApps];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)openLeftAppPicker {
+    CAAppPickerViewController *vc = [[CAAppPickerViewController alloc] initWithMode:CAPickerModeSingleLeftApp];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)openRightAppPicker {
+    CAAppPickerViewController *vc = [[CAAppPickerViewController alloc] initWithMode:CAPickerModeSingleRightApp];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)openLogViewer {
+    CALogViewerViewController *vc = [[CALogViewerViewController alloc] init];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
 - (void)toggleDeskSimulator {
-    BOOL next = ![CAPrefs shared].deskSimulatorEnabled;
-    [[CAPrefs shared] updateValue:@(next) forKey:@"deskSimulatorEnabled"];
     notify_post("com.carair.desk.toggle");
 }
 

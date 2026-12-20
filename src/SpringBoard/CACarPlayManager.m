@@ -1,0 +1,279 @@
+#import "CACarPlayManager.h"
+#import "CAPrefs.h"
+#import "CALogger.h"
+
+static const NSInteger kCADockSplitButtonTag = 0xCA517;
+
+@interface CACarPlayManager ()
+@property (nonatomic, weak, readwrite) DBDashboard *activeDashboard;
+@property (nonatomic, strong, readwrite) CASplitWorkspaceViewController *carWorkspace;
+@property (nonatomic, assign, readwrite, getter=isOverlayVisible) BOOL overlayVisible;
+@property (nonatomic, weak) UIButton *activeDockSplitButton;
+@property (nonatomic, strong) UILabel *hudLabel;
+@end
+
+@implementation CACarPlayManager
+
++ (instancetype)shared {
+    static CACarPlayManager *inst;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[CACarPlayManager alloc] init];
+    });
+    return inst;
+}
+
+- (void)attachToDashboard:(DBDashboard *)dashboard {
+    if (!dashboard || ![CAPrefs shared].enabled) return;
+    self.activeDashboard = dashboard;
+
+    DBDashboardRootViewController *rootVC = [dashboard respondsToSelector:@selector(rootViewController)]
+        ? [dashboard rootViewController] : nil;
+    UIScreen *carScreen = [dashboard respondsToSelector:@selector(screen)] ? [dashboard screen] : nil;
+    FBSDisplayConfiguration *dispCfg = [dashboard respondsToSelector:@selector(displayConfiguration)]
+        ? [dashboard displayConfiguration] : nil;
+    UIEdgeInsets sbInsets = [dashboard respondsToSelector:@selector(statusBarInsets)]
+        ? [dashboard statusBarInsets] : UIEdgeInsetsZero;
+
+    CALog(@"[CarPlay] Dashboard connected: rootVC=%@ screenBounds=%@ scale=%.2f statusBarInsets=%@ dispCfg=%@",
+          rootVC,
+          carScreen ? NSStringFromCGRect(carScreen.bounds) : @"nil",
+          carScreen ? carScreen.scale : 0.0,
+          NSStringFromUIEdgeInsets(sbInsets),
+          dispCfg);
+
+    if (!rootVC || !rootVC.view) return;
+
+    if (!self.carWorkspace) {
+        CASplitWorkspaceViewController *ws = [[CASplitWorkspaceViewController alloc] init];
+        ws.delegate = self;
+        self.carWorkspace = ws;
+    }
+    self.carWorkspace.targetDisplayConfiguration = dispCfg;
+
+    if (self.carWorkspace.parentViewController != rootVC) {
+        [self.carWorkspace willMoveToParentViewController:nil];
+        [self.carWorkspace.view removeFromSuperview];
+        [self.carWorkspace removeFromParentViewController];
+
+        [rootVC addChildViewController:self.carWorkspace];
+        [rootVC.view addSubview:self.carWorkspace.view];
+        [self.carWorkspace didMoveToParentViewController:rootVC];
+    }
+
+    self.carWorkspace.view.hidden = !self.overlayVisible;
+    [self layoutCarWorkspaceForDashboard:dashboard];
+
+    if ([dashboard respondsToSelector:@selector(statusBarViewController)] && [dashboard statusBarViewController]) {
+        [self attachDockSplitButtonToStatusBarVC:[dashboard statusBarViewController]];
+    }
+}
+
+- (void)layoutCarWorkspaceForDashboard:(DBDashboard *)dashboard {
+    DBDashboard *dash = dashboard ?: self.activeDashboard;
+    if (!dash || !self.carWorkspace || !self.carWorkspace.view.superview) return;
+
+    CGRect totalBounds = self.carWorkspace.view.superview.bounds;
+    UIEdgeInsets insets = [dash respondsToSelector:@selector(statusBarInsets)]
+        ? [dash statusBarInsets] : UIEdgeInsetsZero;
+
+    // Fallback: if statusBarInsets reports zero while statusBarViewController has a visible strip, compute inset safely
+    if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
+        [dash respondsToSelector:@selector(statusBarViewController)]) {
+        DBRootStatusBarViewController *sbVC = [dash statusBarViewController];
+        if (sbVC && sbVC.isViewLoaded && sbVC.view.window) {
+            CGRect sbFrame = sbVC.view.frame;
+            if (sbFrame.size.width > 0 && sbFrame.size.width < totalBounds.size.width * 0.25) {
+                if (sbFrame.origin.x <= 2.0) {
+                    insets.left = sbFrame.size.width;
+                } else {
+                    insets.right = sbFrame.size.width;
+                }
+            } else if (sbFrame.size.height > 0 && sbFrame.size.height < totalBounds.size.height * 0.25) {
+                if (sbFrame.origin.y <= 2.0) {
+                    insets.top = sbFrame.size.height;
+                } else {
+                    insets.bottom = sbFrame.size.height;
+                }
+            }
+        }
+    }
+
+    CGRect contentFrame = UIEdgeInsetsInsetRect(totalBounds, insets);
+    if (contentFrame.size.width > 50 && contentFrame.size.height > 50) {
+        self.carWorkspace.view.frame = contentFrame;
+        [self.carWorkspace.view.superview bringSubviewToFront:self.carWorkspace.view];
+    }
+
+    [self updateCarDiagnosticHUDInBounds:contentFrame];
+}
+
+- (void)updateCarDiagnosticHUDInBounds:(CGRect)bounds {
+    if (![CAPrefs shared].showDiagnosticHUD) {
+        self.hudLabel.hidden = YES;
+        return;
+    }
+    if (!self.hudLabel && self.carWorkspace.view) {
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 260, 18)];
+        lbl.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+        lbl.textColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.55 alpha:1.0];
+        lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightSemibold];
+        lbl.layer.cornerRadius = 5.0;
+        lbl.clipsToBounds = YES;
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.userInteractionEnabled = NO;
+        [self.carWorkspace.view addSubview:lbl];
+        self.hudLabel = lbl;
+    }
+    self.hudLabel.hidden = NO;
+    self.hudLabel.text = [NSString stringWithFormat:@" CarAir %.0fx%.0f | Scale %.0f%% ",
+                          bounds.size.width, bounds.size.height, [CAPrefs shared].contentScale * 100.0];
+    [self.carWorkspace.view bringSubviewToFront:self.hudLabel];
+}
+
+#pragma mark - CarPlay Dock Split-Screen Button
+
+- (void)attachDockSplitButtonToStatusBarVC:(DBRootStatusBarViewController *)statusBarVC {
+    if (!statusBarVC || !statusBarVC.isViewLoaded || ![CAPrefs shared].enabled) return;
+
+    UIButton *existing = (UIButton *)[statusBarVC.view viewWithTag:kCADockSplitButtonTag];
+    if (!existing) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.tag = kCADockSplitButtonTag;
+        [btn setTitle:@"◫" forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
+        btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.36 alpha:0.95];
+        btn.layer.cornerRadius = 9.0;
+        [btn addTarget:self action:@selector(handleCarDockSplitButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+        [statusBarVC.view addSubview:btn];
+        existing = btn;
+        CALog(@"[CarPlay] Injected Split-Screen button into DBRootStatusBarViewController (%@)",
+              NSStringFromCGRect(statusBarVC.view.bounds));
+    }
+    self.activeDockSplitButton = existing;
+    [self layoutDockSplitButtonInStatusBarVC:statusBarVC];
+}
+
+- (void)layoutDockSplitButtonInStatusBarVC:(DBRootStatusBarViewController *)statusBarVC {
+    if (!statusBarVC || !statusBarVC.isViewLoaded) return;
+    UIButton *btn = (UIButton *)[statusBarVC.view viewWithTag:kCADockSplitButtonTag];
+    if (!btn) return;
+
+    CGRect sbBounds = statusBarVC.view.bounds;
+    if (sbBounds.size.width < 20 || sbBounds.size.height < 20) return;
+
+    UIView *homeBtn = [statusBarVC respondsToSelector:@selector(homeButton)] ? [statusBarVC homeButton] : nil;
+    BOOL isVertical = (sbBounds.size.height >= sbBounds.size.width);
+
+    if (isVertical) {
+        CGFloat side = MIN(sbBounds.size.width - 10.0, 38.0);
+        CGFloat x = floor((sbBounds.size.width - side) * 0.5);
+        CGFloat y = sbBounds.size.height - side - 52.0;
+        if (homeBtn && homeBtn.superview) {
+            CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
+            if (hf.origin.y > side + 12.0) {
+                y = hf.origin.y - side - 6.0;
+            }
+        }
+        btn.frame = CGRectMake(x, y, side, side);
+    } else {
+        CGFloat side = MIN(sbBounds.size.height - 8.0, 36.0);
+        CGFloat y = floor((sbBounds.size.height - side) * 0.5);
+        CGFloat x = sbBounds.size.width - side - 54.0;
+        if (homeBtn && homeBtn.superview) {
+            CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
+            if (hf.origin.x > side + 12.0) {
+                x = hf.origin.x - side - 8.0;
+            }
+        }
+        btn.frame = CGRectMake(x, y, side, side);
+    }
+    [statusBarVC.view bringSubviewToFront:btn];
+}
+
+#pragma mark - Actions on Real CarPlay
+
+- (void)openBridgedAppOnCarPlay:(NSString *)bundleID dashboard:(DBDashboard *)dashboard {
+    if (!bundleID.length) return;
+    if (dashboard && dashboard != self.activeDashboard) {
+        [self attachToDashboard:dashboard];
+    }
+    if (!self.carWorkspace) return;
+
+    self.overlayVisible = YES;
+    self.carWorkspace.view.hidden = NO;
+    [self layoutCarWorkspaceForDashboard:self.activeDashboard];
+
+    if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
+        // Replace left pane or swap if already present
+        [self.carWorkspace openSplitScreenWithLeft:bundleID right:self.carWorkspace.rightBundleID];
+    } else {
+        [self.carWorkspace openSingleApp:bundleID];
+    }
+    [self updateDockButtonAppearance];
+}
+
+- (void)handleCarDockSplitButtonTapped {
+    if (!self.carWorkspace && self.activeDashboard) {
+        [self attachToDashboard:self.activeDashboard];
+    }
+    if (!self.carWorkspace) return;
+
+    if (!self.overlayVisible) {
+        self.overlayVisible = YES;
+        self.carWorkspace.view.hidden = NO;
+        [self layoutCarWorkspaceForDashboard:self.activeDashboard];
+        [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
+                                             right:[CAPrefs shared].rightBundleID];
+    } else if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
+        if (self.carWorkspace.leftBundleID.length) {
+            [self.carWorkspace openSingleApp:self.carWorkspace.leftBundleID];
+        } else {
+            [self hideCarOverlayToNativeHome];
+        }
+    } else {
+        [self.carWorkspace toggleSplitScreen];
+    }
+    [self updateDockButtonAppearance];
+}
+
+- (void)hideCarOverlayToNativeHome {
+    if (!self.overlayVisible) return;
+    self.overlayVisible = NO;
+    self.carWorkspace.view.hidden = YES;
+    [self updateDockButtonAppearance];
+    CALog(@"[CarPlay] Minimized CarAir overlay to native CarPlay Home.");
+}
+
+- (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
+    [self updateDockButtonAppearance];
+}
+
+- (void)updateDockButtonAppearance {
+    if (!self.activeDockSplitButton) return;
+    BOOL splitActive = self.overlayVisible && (self.carWorkspace.mode == CAWorkspaceModeSplitScreen);
+    self.activeDockSplitButton.backgroundColor = splitActive
+        ? [UIColor colorWithRed:0.12 green:0.74 blue:0.38 alpha:1.0]
+        : [UIColor colorWithWhite:1.0 alpha:0.20];
+}
+
+- (void)detachFromDashboard:(DBDashboard *)dashboard {
+    if (dashboard && self.activeDashboard && dashboard != self.activeDashboard) {
+        return;
+    }
+    CALog(@"[CarPlay] Detaching CarAir from disconnected CarPlay session and restoring scenes.");
+    self.overlayVisible = NO;
+    if (self.carWorkspace) {
+        [self.carWorkspace teardownAllHostedScenesAndRestore:YES];
+        [self.carWorkspace willMoveToParentViewController:nil];
+        [self.carWorkspace.view removeFromSuperview];
+        [self.carWorkspace removeFromParentViewController];
+        self.carWorkspace = nil;
+    }
+    self.hudLabel = nil;
+    self.activeDockSplitButton = nil;
+    self.activeDashboard = nil;
+}
+
+@end

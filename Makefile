@@ -6,11 +6,23 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = CarAirSB CarAirClient
 
-CarAirSB_FILES = src/SpringBoard/CarAirSB.x src/SpringBoard/CARuntimeDumper.m src/Common/CALogger.m src/Common/CAPrefs.m
-CarAirSB_CFLAGS = -fobjc-arc -Isrc/Common -Wno-deprecated-declarations
+CarAirSB_FILES = \
+	src/SpringBoard/CarAirSB.x \
+	src/SpringBoard/CAAppLauncher.m \
+	src/SpringBoard/CASceneHostView.m \
+	src/SpringBoard/CASplitWorkspaceViewController.m \
+	src/SpringBoard/CADeskSimulatorManager.m \
+	src/SpringBoard/CACarPlayManager.m \
+	src/SpringBoard/CARuntimeDumper.m \
+	src/Common/CALogger.m \
+	src/Common/CAPrefs.m
+CarAirSB_CFLAGS = -fobjc-arc -Isrc/Common -Isrc/SpringBoard -Wno-deprecated-declarations
 CarAirSB_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 
-CarAirClient_FILES = src/Client/CarAirClient.x src/Common/CALogger.m src/Common/CAPrefs.m
+CarAirClient_FILES = \
+	src/Client/CarAirClient.x \
+	src/Common/CALogger.m \
+	src/Common/CAPrefs.m
 CarAirClient_CFLAGS = -fobjc-arc -Isrc/Common -Wno-deprecated-declarations
 CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics
 
