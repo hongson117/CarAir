@@ -1,6 +1,6 @@
-# CarAir (`com.carair.tweak`) — v1.2.0
+# CarAir (`com.carair.tweak`) — v2.0.0
 
-Full **Wired & Wireless CarPlay** App Bridge + Dual-App Split-Screen Multitasking + **Waze Mod Floating Speed/Limit Bubble** + **Multi-Process Diagnostic Logger** + 16:9 On-Device Desk Simulator for iOS 15–16 (`Dopamine-RootHide` `arm64e`, `Dopamine 2 / palera1n Rootless` `arm64`, and `Rootful` `arm`).
+Full **Multi-Process Wired & Wireless CarPlay** App Bridge (`com.apple.CarPlayApp` + `SpringBoard` External `UIRootSceneWindow`) + Dual-App Split-Screen Multitasking (`YouTube + Waze Mod`) + **Waze Mod Floating Speed/Limit Bubble** + **USB PC CarPlay Head-Unit Emulator** + **Multi-Process Diagnostic Logger** for iOS 15–16 (`Dopamine-RootHide` `arm64e`, `Dopamine 2 / palera1n Rootless` `arm64`, and `Rootful` `arm`).
 
 - **Sileo / Zebra / Cydia APT Repo:** `https://carair.hongson1812.workers.dev/`
 

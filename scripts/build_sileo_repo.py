@@ -235,9 +235,9 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "- **Tối ưu toàn diện cho Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast / OEM Wi-Fi):** chặn `AVPlayer` chuyển màn đen AirPlay, chặn `UIScreen.isCaptured` và `DBDashboard` background `CPTemplate` làm khóa màn Waze Mod.\n"
-                            "- Giữ `YouTube` + `Waze Mod` luôn hoạt động khi bỏ iPhone không cắm sạc khóa màn hình trong túi quần (`SBSuspendedUnderLockManager`).\n"
-                            "- Tự giữ phiên 60 giây & tự khôi phục Chia đôi màn hình khi Wi-Fi CarPlay chập chờn nối lại; tự co giãn khung `>= 375×460pt` cho màn Wireless 7–9 inch (`1280×720@2x`, `800×480`).\n"
+                            "- **Kiến trúc đa tiến trình chuẩn iOS 16 (`v2.0.0`):** Nạp trực tiếp `CarAirCarPlay.dylib` vào tiến trình `com.apple.CarPlayApp` (`/System/Library/CoreServices/CarPlay.app`) kết nối thời gian thực với `SpringBoard`, gắn trực tiếp `UIRootSceneWindow` lên màn hình ngoài của xe (`AVExternalDevice` + `CADisplay`) không đè lên thanh Dock 58pt.\n"
+                            "- **Đầu Màn Hình CarPlay Giả Lập Trên Máy Tính (`pc_headunit_emulator.py`):** Truyền trực tiếp luồng GPU `1280×720` từ iPhone qua cáp USB sang màn hình PC (màn hình iPhone giữ nguyên hoặc tắt khóa màn).\n"
+                            "- **Tối ưu toàn diện cho cả Wired & Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast):** chặn `AVPlayer` chuyển màn đen AirPlay, giữ ứng dụng sống khi khóa màn bỏ túi quần, tự khôi phục Chia đôi sau rớt Wi-Fi tạm thời.\n"
                             "- Hỗ trợ cài đặt qua nguồn Sileo cho cả 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful)."
                         ),
                     },

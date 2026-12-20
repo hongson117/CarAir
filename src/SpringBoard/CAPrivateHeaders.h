@@ -3,6 +3,26 @@
 
 // Verified Objective-C runtime declarations from iPhone 8 Plus iOS 16.7.12 (Build 20H364)
 
+struct SBIconImageInfo {
+    CGSize size;
+    CGFloat scale;
+    CGFloat continuousCornerRadius;
+};
+
+@interface AVExternalDevice : NSObject
++ (instancetype)currentCarPlayExternalDevice;
+- (NSArray<NSString *> *)screenIDs;
+@end
+
+@interface CADisplay : NSObject
++ (NSArray<CADisplay *> *)displays;
++ (CADisplay *)mainDisplay;
+@property (nonatomic, readonly) NSString *uniqueId;
+@property (nonatomic, readonly) NSString *name;
+@property (nonatomic, readonly) unsigned int displayId;
+@property (nonatomic, readonly) CGRect bounds;
+@end
+
 @interface UIImage (CAPrivate)
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleIdentifier format:(int)format scale:(CGFloat)scale;
 @end
@@ -33,12 +53,26 @@
 @property (nonatomic, readonly) FBSDisplayIdentity *identity;
 @property (nonatomic, readonly) CGRect bounds;
 @property (nonatomic, readonly) CGFloat pointScale;
+- (instancetype)initWithCADisplay:(CADisplay *)caDisplay isMainDisplay:(BOOL)isMain;
+- (CADisplay *)CADisplay;
+- (NSString *)hardwareIdentifier;
 @end
 
 @interface FBDisplayManager : NSObject
 + (instancetype)sharedInstance;
 - (FBSDisplayConfiguration *)mainConfiguration;
 - (FBSDisplayIdentity *)mainIdentity;
+- (NSSet<FBSDisplayIdentity *> *)connectedIdentities;
+- (FBSDisplayConfiguration *)configurationForIdentity:(FBSDisplayIdentity *)identity;
+@end
+
+@interface UIRootSceneWindow : UIWindow
+- (instancetype)initWithDisplayConfiguration:(FBSDisplayConfiguration *)displayConfiguration;
+@end
+
+@interface FBSceneSnapshot : NSObject
+- (BOOL)capture;
+- (CGImageRef)CGImage;
 @end
 
 @interface FBProcess : NSObject
@@ -180,6 +214,8 @@
 - (void)deactivate;
 - (void)invalidate;
 - (void)modifyPresentationContext:(void (^)(UIMutableScenePresentationContext *ctx))block;
+- (FBSceneSnapshot *)newSnapshot;
+- (UIView *)newSnapshotPresentationView;
 @end
 
 @interface UIScenePresentationManager : NSObject
@@ -221,6 +257,7 @@
 @property (nonatomic, readonly, getter=isActive) BOOL active;
 @property (nonatomic, readonly) NSInteger contentState;
 - (UIScenePresentationManager *)uiPresentationManager;
+- (FBSceneSnapshot *)createSnapshot;
 - (void)configureParameters:(void (^)(FBSMutableSceneParameters *params))block;
 - (void)updateSettingsWithBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)activateWithTransitionContext:(id)ctx;

@@ -6,3 +6,6 @@ dumps/*.txt
 dumps/*.log
 .env*
 *.local.*
+
+releases/
+__pycache__/

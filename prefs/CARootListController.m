@@ -84,7 +84,7 @@ extern char **environ;
     [card addSubview:titleLbl];
 
     UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v1.2.0 • Wireless";
+    badgeLbl.text = @"v2.0.0 • CarPlay";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];

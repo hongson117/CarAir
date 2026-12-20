@@ -491,7 +491,7 @@
     [self.clockTimer invalidate];
     self.clockTimer = nil;
 
-    if (![CACarPlayManager shared].activeDashboard) {
+    if (![CACarPlayManager shared].carWorkspace) {
         [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.waze.iphone"];
         [[CAIPCBridge shared] setGPSFallbackActive:NO];
     }

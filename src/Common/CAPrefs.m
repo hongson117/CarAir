@@ -114,7 +114,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.deskSimulatorEnabled = (desk != nil) ? desk.boolValue : NO;
 
     NSNumber *floatBtn = dict[@"showFloatingDeskButton"];
-    self.showFloatingDeskButton = (floatBtn != nil) ? floatBtn.boolValue : YES;
+    self.showFloatingDeskButton = (floatBtn != nil) ? floatBtn.boolValue : NO;
 
     NSNumber *mix = dict[@"audioMixEnabled"];
     self.audioMixEnabled = (mix != nil) ? mix.boolValue : YES;

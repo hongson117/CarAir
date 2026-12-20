@@ -688,6 +688,8 @@ static void CAInstallWazeModCompatibleHooks(void) {
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
         if (!bundleID.length ||
             [bundleID isEqualToString:@"com.apple.springboard"] ||
+            [bundleID isEqualToString:@"com.apple.CarPlayApp"] ||
+            [bundleID hasPrefix:@"com.apple.CarPlay"] ||
             [bundleID isEqualToString:@"com.apple.Preferences"] ||
             [bundleID hasPrefix:@"com.apple.WebKit"] ||
             [bundleID hasPrefix:@"com.apple.UIKit"]) {
@@ -708,7 +710,7 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v1.2.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.0.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

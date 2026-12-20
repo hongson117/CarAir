@@ -8,7 +8,7 @@ export ARCHS := arm64 arm64e
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = CarAirSB CarAirClient
+TWEAK_NAME = CarAirSB CarAirCarPlay CarAirClient
 
 CarAirSB_FILES = \
 	src/SpringBoard/CarAirSB.x \
@@ -19,11 +19,19 @@ CarAirSB_FILES = \
 	src/SpringBoard/CASplitWorkspaceViewController.m \
 	src/SpringBoard/CADeskSimulatorManager.m \
 	src/SpringBoard/CACarPlayManager.m \
+	src/SpringBoard/CAHeadUnitServer.m \
 	src/SpringBoard/CARuntimeDumper.m \
 	src/Common/CALogger.m \
 	src/Common/CAPrefs.m
 CarAirSB_CFLAGS = -fobjc-arc -Isrc/Common -Isrc/SpringBoard -Wno-deprecated-declarations
 CarAirSB_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore CoreLocation
+
+CarAirCarPlay_FILES = \
+	src/CarPlay/CarAirCarPlay.x \
+	src/Common/CALogger.m \
+	src/Common/CAPrefs.m
+CarAirCarPlay_CFLAGS = -fobjc-arc -Isrc/Common -Isrc/SpringBoard -Wno-deprecated-declarations
+CarAirCarPlay_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 
 CarAirClient_FILES = \
 	src/Client/CarAirClient.x \

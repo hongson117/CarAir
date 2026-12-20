@@ -25,6 +25,7 @@
 
 @property (nonatomic, strong) CAWazeTelemetryState *currentState;
 @property (nonatomic, assign) BOOL isOverspeed;
+@property (nonatomic, assign) CGPoint panGrabPointInWindow;
 @end
 
 @implementation CAWazeBubbleView
@@ -343,10 +344,17 @@
 - (void)refreshAppearanceAndPositionInSuperviewAnimated:(BOOL)animated {
     CAPrefs *prefs = [CAPrefs shared];
     BOOL visible = prefs.enabled && prefs.wazeBubbleEnabled;
+    if (self.hostTightWindow) {
+        self.hostTightWindow.hidden = !visible;
+    }
     self.hidden = !visible;
-    if (!visible || !self.superview) return;
+    if (!visible || (!self.superview && !self.hostTightWindow)) return;
 
-    CGRect sv = self.superview.bounds;
+    CGRect sv = self.hostTightWindow
+        ? CGRectMake(0, 0,
+                     self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0,
+                     self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0)
+        : self.superview.bounds;
     if (sv.size.width < 100 || sv.size.height < 100) return;
 
     CGSize baseSize = [self preferredUnscaledSize];
@@ -359,12 +367,10 @@
                                    prefs.wazeBubbleNormY * sv.size.height);
     } else {
         if (prefs.wazeBubbleStyle == 1) {
-            // Vertical style fits right inside the CarPlay Dock slot between quick icons (y=140) and Split button (y=266)
             CGFloat dockX = self.dockOnRightEdge ? (sv.size.width - 29.0) : 29.0;
-            targetCenter = CGPointMake(dockX, MIN(MAX(sv.size.height * 0.49, 198.0), 210.0));
+            targetCenter = CGPointMake(dockX, MIN(MAX(sv.size.height * 0.49, 175.0), sv.size.height - 95.0));
         } else {
-            // Horizontal pill defaults to top of the right map pane (clear of YouTube header & search icons)
-            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.72, 30.0);
+            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.72 + (self.dockOnRightEdge ? 0.0 : 58.0), 30.0);
         }
     }
 
@@ -372,6 +378,28 @@
     CGFloat halfH = (baseSize.height * sc) * 0.5 + 4.0;
     targetCenter.x = MAX(halfW, MIN(sv.size.width - halfW, targetCenter.x));
     targetCenter.y = MAX(halfH, MIN(sv.size.height - halfH, targetCenter.y));
+
+    if (self.hostTightWindow) {
+        CGFloat winW = ceil(baseSize.width * sc + 8.0);
+        CGFloat winH = ceil(baseSize.height * sc + 8.0);
+        CGRect winFrame = CGRectMake(round(targetCenter.x - winW * 0.5),
+                                     round(targetCenter.y - winH * 0.5),
+                                     winW, winH);
+        void (^applyWinBlock)(void) = ^{
+            self.hostTightWindow.frame = winFrame;
+            self.transform = CGAffineTransformIdentity;
+            self.bounds = CGRectMake(0, 0, baseSize.width, baseSize.height);
+            self.center = CGPointMake(winW * 0.5, winH * 0.5);
+            [self layoutIfNeeded];
+            self.transform = CGAffineTransformMakeScale(sc, sc);
+        };
+        if (animated) {
+            [UIView animateWithDuration:0.22 animations:applyWinBlock];
+        } else {
+            applyWinBlock();
+        }
+        return;
+    }
 
     void (^applyBlock)(void) = ^{
         self.transform = CGAffineTransformIdentity;
@@ -392,6 +420,36 @@
 #pragma mark - Interactive Gestures (Drag + Edge Snap, Double-Tap Layout Morph, Single-Tap Focus Waze)
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
+    if (self.hostTightWindow) {
+        CGFloat extW = self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0;
+        CGFloat extH = self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0;
+        if (pan.state == UIGestureRecognizerStateBegan) {
+            self.panGrabPointInWindow = [pan locationInView:self.hostTightWindow];
+            return;
+        }
+        CGPoint cur = [pan locationInView:self.hostTightWindow];
+        CGRect wf = self.hostTightWindow.frame;
+        wf.origin.x += (cur.x - self.panGrabPointInWindow.x);
+        wf.origin.y += (cur.y - self.panGrabPointInWindow.y);
+        wf.origin.x = MAX(0.0, MIN(extW - wf.size.width, wf.origin.x));
+        wf.origin.y = MAX(0.0, MIN(extH - wf.size.height, wf.origin.y));
+        self.hostTightWindow.frame = wf;
+
+        if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+            if (wf.origin.x > extW - wf.size.width - 22.0) wf.origin.x = extW - wf.size.width;
+            else if (wf.origin.x < 22.0) wf.origin.x = 0.0;
+            if (wf.origin.y < 16.0) wf.origin.y = 4.0;
+            [UIView animateWithDuration:0.18 animations:^{
+                self.hostTightWindow.frame = wf;
+            }];
+            CGFloat cx = CGRectGetMidX(wf);
+            CGFloat cy = CGRectGetMidY(wf);
+            [[CAPrefs shared] updateValue:@(cx / extW) forKey:@"wazeBubbleNormX"];
+            [[CAPrefs shared] updateValue:@(cy / extH) forKey:@"wazeBubbleNormY"];
+        }
+        return;
+    }
+
     if (!self.superview) return;
     CGRect sv = self.superview.bounds;
     CGPoint delta = [pan translationInView:self.superview];

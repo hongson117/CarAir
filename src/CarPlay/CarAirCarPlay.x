@@ -1,0 +1,1040 @@
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <dlfcn.h>
+#include <notify.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <unistd.h>
+#import "CALogger.h"
+#import "CAPrefs.h"
+#import "CAPrivateHeaders.h"
+
+static const NSInteger kCACarPlayDockSplitBtnTag = 0xCA517;
+
+static int gCPListenFD = -1;
+static dispatch_source_t gCPListenSource = nil;
+static struct sockaddr_in gSBAddr;
+
+static BOOL gSBOverlayVisible = NO;
+static BOOL gSBSplitActive = NO;
+static __weak DBDashboard *gCurrentDashboard = nil;
+static __weak UIButton *gActiveDockSplitButton = nil;
+static __weak id gActiveAppLibrary = nil;
+
+#pragma mark - Localhost UDP Bridge (com.apple.CarPlayApp:49723 <-> com.apple.springboard:49721)
+
+static void CASendToSpringBoard(NSString *packet) {
+    if (!packet.length) return;
+    static int sSendFD = -1;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sSendFD = socket(AF_INET, SOCK_DGRAM, 0);
+        if (sSendFD >= 0) {
+            int flags = fcntl(sSendFD, F_GETFL, 0);
+            if (flags >= 0) fcntl(sSendFD, F_SETFL, flags | O_NONBLOCK);
+            memset(&gSBAddr, 0, sizeof(gSBAddr));
+            gSBAddr.sin_family = AF_INET;
+            gSBAddr.sin_port = htons(49721);
+            gSBAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        }
+    });
+    if (sSendFD < 0) return;
+    NSData *d = [packet dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length > 1400) d = [d subdataWithRange:NSMakeRange(0, 1400)];
+    sendto(sSendFD, d.bytes, d.length, 0, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
+}
+
+static void CAUpdateDockSplitButtonHighlight(void) {
+    UIButton *btn = gActiveDockSplitButton;
+    if (!btn) return;
+    BOOL hi = gSBOverlayVisible && gSBSplitActive;
+    btn.backgroundColor = hi
+        ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
+        : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
+}
+
+#pragma mark - Dashboard Geometry & Screen Identifier Extraction
+
+static DBDashboard *CAResolveActiveDashboard(void) {
+    if (gCurrentDashboard) return gCurrentDashboard;
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL curSel = NSSelectorFromString(@"_currentDashboard");
+    if (app && [app respondsToSelector:curSel]) {
+        id d = ((id (*)(id, SEL))objc_msgSend)(app, curSel);
+        if (d) {
+            gCurrentDashboard = d;
+            return d;
+        }
+    }
+    if (app.delegate && [app.delegate respondsToSelector:curSel]) {
+        id d = ((id (*)(id, SEL))objc_msgSend)(app.delegate, curSel);
+        if (d) {
+            gCurrentDashboard = d;
+            return d;
+        }
+    }
+    return nil;
+}
+
+static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    CGRect fullBounds = CGRectMake(0, 0, 800, 480);
+    CGRect contentFrame = CGRectMake(58, 0, 742, 480);
+    BOOL dockRight = NO;
+    BOOL wireless = NO;
+    NSString *screenID = @"";
+
+    if (d) {
+        DBEnvironmentConfiguration *env = [d respondsToSelector:@selector(environmentConfiguration)]
+            ? [d environmentConfiguration] : nil;
+        if (env && [env respondsToSelector:@selector(isConnectedWirelessly)]) {
+            wireless = [env isConnectedWirelessly];
+        }
+        if (env && [env respondsToSelector:@selector(isRightHandDrive)]) {
+            dockRight = [env isRightHandDrive];
+        }
+
+        UIScreen *scr = [d respondsToSelector:@selector(screen)] ? [d screen] : nil;
+        if (!scr && env && [env respondsToSelector:@selector(screen)]) {
+            scr = [env screen];
+        }
+        if (scr && scr.bounds.size.width > 50 && scr.bounds.size.height > 50) {
+            fullBounds = scr.bounds;
+        }
+
+        FBSDisplayConfiguration *dispCfg = [d respondsToSelector:@selector(displayConfiguration)]
+            ? [d displayConfiguration] : nil;
+        if (!dispCfg && env && [env respondsToSelector:@selector(displayConfiguration)]) {
+            dispCfg = [env displayConfiguration];
+        }
+        if (dispCfg) {
+            if (dispCfg.bounds.size.width > 50 && dispCfg.bounds.size.height > 50) {
+                fullBounds = dispCfg.bounds;
+            }
+            SEL hwSel = NSSelectorFromString(@"hardwareIdentifier");
+            if ([dispCfg respondsToSelector:hwSel]) {
+                id hw = ((id (*)(id, SEL))objc_msgSend)(dispCfg, hwSel);
+                if ([hw isKindOfClass:[NSString class]] && [(NSString *)hw length] > 0) {
+                    screenID = hw;
+                }
+            }
+            if (!screenID.length && [dispCfg respondsToSelector:@selector(CADisplay)]) {
+                id cad = [(id)dispCfg performSelector:@selector(CADisplay)];
+                SEL uidSel = NSSelectorFromString(@"uniqueId");
+                if (cad && [cad respondsToSelector:uidSel]) {
+                    id uid = ((id (*)(id, SEL))objc_msgSend)(cad, uidSel);
+                    if ([uid isKindOfClass:[NSString class]]) screenID = uid;
+                }
+            }
+        }
+
+        // Primary content frame source (matches CBCarPlay16 displayFrameForEngine:):
+        // [[[dashboard rootViewController] homeViewController] view] converted to window coordinates!
+        BOOL gotHomeFrame = NO;
+        DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
+            ? [d rootViewController] : nil;
+        SEL homeVCSel = NSSelectorFromString(@"homeViewController");
+        if (rootVC && [rootVC respondsToSelector:homeVCSel]) {
+            UIViewController *homeVC = ((id (*)(id, SEL))objc_msgSend)(rootVC, homeVCSel);
+            if ([homeVC isKindOfClass:[UIViewController class]] && homeVC.isViewLoaded && homeVC.view) {
+                CGRect hf = homeVC.view.window
+                    ? [homeVC.view convertRect:homeVC.view.bounds toView:nil]
+                    : homeVC.view.frame;
+                if (hf.size.width > 100 && hf.size.height > 100) {
+                    contentFrame = hf;
+                    gotHomeFrame = YES;
+                }
+            }
+        }
+
+        // Ensure CarPlay Dock / statusBarInsets are ALWAYS excluded so SpringBoard's UIRootSceneWindow
+        // never blocks backboardd touches to CarPlay.app's Dock buttons!
+        UIEdgeInsets insets = [d respondsToSelector:@selector(statusBarInsets)]
+            ? [d statusBarInsets] : UIEdgeInsetsZero;
+        if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
+            [d respondsToSelector:@selector(statusBarViewController)]) {
+            DBRootStatusBarViewController *sbVC = [d statusBarViewController];
+            if (sbVC && sbVC.isViewLoaded && sbVC.view) {
+                CGRect sbf = sbVC.view.window
+                    ? [sbVC.view convertRect:sbVC.view.bounds toView:nil]
+                    : sbVC.view.frame;
+                if (sbf.size.width > 0 && sbf.size.width < fullBounds.size.width * 0.25) {
+                    if (sbf.origin.x <= 4.0) insets.left = CGRectGetMaxX(sbf);
+                    else insets.right = fullBounds.size.width - sbf.origin.x;
+                } else if (sbf.size.height > 0 && sbf.size.height < fullBounds.size.height * 0.25) {
+                    if (sbf.origin.y <= 4.0) insets.top = CGRectGetMaxY(sbf);
+                    else insets.bottom = fullBounds.size.height - sbf.origin.y;
+                }
+            }
+        }
+        if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
+            env && [env respondsToSelector:@selector(currentViewAreaSafeAreaInsets)]) {
+            insets = [env currentViewAreaSafeAreaInsets];
+        }
+
+        CGRect insetFrame = UIEdgeInsetsInsetRect(fullBounds, insets);
+        if (!gotHomeFrame || CGRectEqualToRect(contentFrame, fullBounds)) {
+            if (insetFrame.size.width > 100 && insetFrame.size.height > 100 &&
+                !CGRectEqualToRect(insetFrame, fullBounds)) {
+                contentFrame = insetFrame;
+            } else if (CGRectEqualToRect(contentFrame, fullBounds)) {
+                // Safe 58pt CarPlay Dock margin if statusBarVC hasn't laid out yet
+                CGFloat dockW = 58.0;
+                contentFrame = dockRight
+                    ? CGRectMake(0, 0, fullBounds.size.width - dockW, fullBounds.size.height)
+                    : CGRectMake(dockW, 0, fullBounds.size.width - dockW, fullBounds.size.height);
+            }
+        }
+
+        if ((fullBounds.size.width - CGRectGetMaxX(contentFrame)) > 20.0 && contentFrame.origin.x < 10.0) {
+            dockRight = YES;
+        } else if (contentFrame.origin.x > 20.0) {
+            dockRight = NO;
+        }
+    }
+
+    NSString *cleanScreenID = [screenID stringByReplacingOccurrencesOfString:@"|" withString:@""] ?: @"";
+    return [NSString stringWithFormat:@"%.1f,%.1f,%.1f,%.1f|%.1f,%.1f|%d|%d|%@",
+            contentFrame.origin.x, contentFrame.origin.y, contentFrame.size.width, contentFrame.size.height,
+            fullBounds.size.width, fullBounds.size.height,
+            dockRight ? 1 : 0,
+            wireless ? 1 : 0,
+            cleanScreenID];
+}
+
+static void CADeactivateNativeCarPlaySceneIfNeeded(DBDashboard *dash, void (^completion)(void)) {
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    if (!d) {
+        if (completion) completion();
+        return;
+    }
+    SEL showingSel = NSSelectorFromString(@"showingApp");
+    SEL fgSceneSel = NSSelectorFromString(@"_foregroundActiveScene");
+    SEL activeBidSel = NSSelectorFromString(@"_activeBundleIdentifierForScene:");
+    SEL wsSel = NSSelectorFromString(@"workspace");
+
+    BOOL showing = [d respondsToSelector:showingSel] && ((BOOL (*)(id, SEL))objc_msgSend)(d, showingSel);
+    if (!showing || ![d respondsToSelector:fgSceneSel] || ![d respondsToSelector:activeBidSel] || ![d respondsToSelector:wsSel]) {
+        if (completion) completion();
+        return;
+    }
+
+    id fgScene = ((id (*)(id, SEL))objc_msgSend)(d, fgSceneSel);
+    NSString *activeBid = fgScene ? ((id (*)(id, SEL, id))objc_msgSend)(d, activeBidSel, fgScene) : nil;
+    Class reqCls = NSClassFromString(@"DBMutableWorkspaceStateChangeRequest");
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    Class infoCls = NSClassFromString(@"DBApplicationInfo");
+    id ws = ((id (*)(id, SEL))objc_msgSend)(d, wsSel);
+
+    if (activeBid.length && reqCls && proxyCls && infoCls && ws &&
+        [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
+        @try {
+            id proxy = [proxyCls applicationProxyForIdentifier:activeBid];
+            SEL initProxySel = NSSelectorFromString(@"initWithApplicationProxy:");
+            if (proxy && [infoCls instancesRespondToSelector:initProxySel]) {
+                id appInfo = ((id (*)(id, SEL, id))objc_msgSend)([infoCls alloc], initProxySel, proxy);
+                id req = [[reqCls alloc] init];
+                SEL deactSel = NSSelectorFromString(@"deactivateApplication:");
+                SEL compSel = NSSelectorFromString(@"setCompletionHandler:");
+                if (appInfo && [req respondsToSelector:deactSel]) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(req, deactSel, appInfo);
+                    if ([req respondsToSelector:compSel] && completion) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(req, compSel, ^(__unused id res) {
+                            dispatch_async(dispatch_get_main_queue(), completion);
+                        });
+                        ((void (*)(id, SEL, id))objc_msgSend)(ws, NSSelectorFromString(@"requestStateChange:"), req);
+                        return;
+                    }
+                    ((void (*)(id, SEL, id))objc_msgSend)(ws, NSSelectorFromString(@"requestStateChange:"), req);
+                }
+            }
+        } @catch (NSException *e) {
+            CALogWarn(@"CARPLAY", @"CADeactivateNativeCarPlaySceneIfNeeded exception: %@", e);
+        }
+    }
+    if (completion) completion();
+}
+
+static void CARefreshCarPlayDockForBundleID(DBDashboard *dash, NSString *bundleID) {
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    if (!d) return;
+    @try {
+        DBDashboardRootViewController *rvc = [d respondsToSelector:@selector(rootViewController)] ? [d rootViewController] : nil;
+        DBAppDockViewController *dockVC = (rvc && [rvc respondsToSelector:@selector(appDockViewController)])
+            ? [rvc appDockViewController] : nil;
+        if (!dockVC && [d respondsToSelector:@selector(statusBarViewController)]) {
+            DBRootStatusBarViewController *sbVC = [d statusBarViewController];
+            if (sbVC && [sbVC respondsToSelector:@selector(appDockViewController)]) {
+                dockVC = [sbVC appDockViewController];
+            }
+        }
+        SEL histSel = NSSelectorFromString(@"appHistory");
+        SEL visSel = NSSelectorFromString(@"_bundleIdentifierDidBecomeVisible:previousBundleIdentifier:");
+        SEL refSel = NSSelectorFromString(@"_refreshAppDock");
+        if (bundleID.length && dockVC && [dockVC respondsToSelector:histSel]) {
+            id hist = ((id (*)(id, SEL))objc_msgSend)(dockVC, histSel);
+            if (hist && [hist respondsToSelector:visSel]) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(hist, visSel, bundleID, nil);
+            }
+        }
+        if (dockVC && [dockVC respondsToSelector:refSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(dockVC, refSel);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
+    if (![CAPrefs shared].enabled) return;
+    if (dash) gCurrentDashboard = dash;
+    NSString *metrics = CABuildDashboardMetricsPayload(dash);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_ATTACH (%@): %@", reason, metrics);
+    CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", metrics]);
+}
+
+static void CARequestOpenBridgedAppFromCarPlay(NSString *bundleID, DBDashboard *dash, NSString *source) {
+    if (!bundleID.length || ![CAPrefs shared].enabled) return;
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    NSString *metrics = CABuildDashboardMetricsPayload(d);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_OPEN %@ (via %@) | %@", bundleID, source, metrics);
+    CADeactivateNativeCarPlaySceneIfNeeded(d, ^{
+        CARefreshCarPlayDockForBundleID(d, bundleID);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_OPEN|%@|%@", bundleID, metrics]);
+    });
+}
+
+static void CARequestToggleSplitFromCarPlay(DBDashboard *dash, NSString *source) {
+    if (![CAPrefs shared].enabled) return;
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    NSString *metrics = CABuildDashboardMetricsPayload(d);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_SPLIT_TOGGLE (via %@) | %@", source, metrics);
+    CADeactivateNativeCarPlaySceneIfNeeded(d, ^{
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_TOGGLE|%@", metrics]);
+    });
+}
+
+#pragma mark - CarPlay Application Library Reconciliation (Dynamically Injects Non-CarPlay iPhone Apps!)
+
+static CRCarPlayAppDeclaration *CABuildSyntheticDeclaration(NSString *bundleID, NSString *path) {
+    Class cls = NSClassFromString(@"CRCarPlayAppDeclaration");
+    if (!cls || !bundleID.length) return nil;
+    CRCarPlayAppDeclaration *decl = [[cls alloc] init];
+    [decl setBundleIdentifier:bundleID];
+    if (path.length && [decl respondsToSelector:@selector(setBundlePath:)]) {
+        [decl setBundlePath:path];
+    }
+    SEL mapsSel = NSSelectorFromString(@"setSupportsMaps:");
+    if ([decl respondsToSelector:mapsSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, mapsSel, YES);
+    }
+    if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
+        [decl setSupportsTemplates:NO];
+    }
+    return decl;
+}
+
+static void CAReconcileCarPlayApplicationLibrary(id library) {
+    id lib = library ?: gActiveAppLibrary;
+    if (!lib) {
+        UIApplication *app = [UIApplication sharedApplication];
+        SEL libSel = NSSelectorFromString(@"sharedApplicationLibrary");
+        if (app && [app respondsToSelector:libSel]) {
+            lib = ((id (*)(id, SEL))objc_msgSend)(app, libSel);
+        }
+    }
+    if (!lib || ![CAPrefs shared].enabled) return;
+    gActiveAppLibrary = lib;
+
+    SEL infoForBidSel = NSSelectorFromString(@"applicationInfoForBundleIdentifier:");
+    SEL addProxySel = NSSelectorFromString(@"addApplicationProxy:withOverrideURL:");
+    SEL notifyAddSel = NSSelectorFromString(@"_notifyDidAddApplications:");
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    if (!proxyCls || ![lib respondsToSelector:infoForBidSel] || ![lib respondsToSelector:addProxySel]) {
+        return;
+    }
+
+    NSMutableArray *addedInfos = [NSMutableArray array];
+    for (NSString *bid in [CAPrefs shared].bridgedBundleIDs) {
+        if (!bid.length) continue;
+        @try {
+            id existing = ((id (*)(id, SEL, id))objc_msgSend)(lib, infoForBidSel, bid);
+            if (!existing) {
+                LSApplicationProxy *proxy = [proxyCls applicationProxyForIdentifier:bid];
+                if (proxy && !proxy.isPlaceholder && !proxy.isLaunchProhibited) {
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(lib, addProxySel, proxy, nil);
+                    id newlyAdded = ((id (*)(id, SEL, id))objc_msgSend)(lib, infoForBidSel, bid);
+                    if (newlyAdded) {
+                        [addedInfos addObject:newlyAdded];
+                    }
+                }
+            } else {
+                // Ensure _carPlayDeclaration is present on already-loaded DBApplicationInfo
+                if ([existing respondsToSelector:@selector(carPlayDeclaration)] && ![existing carPlayDeclaration]) {
+                    Ivar iv = class_getInstanceVariable([existing class], "_carPlayDeclaration");
+                    if (iv) {
+                        CRCarPlayAppDeclaration *decl = CABuildSyntheticDeclaration(bid, nil);
+                        if (decl) object_setIvar(existing, iv, decl);
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+            CALogWarn(@"CARPLAY", @"Reconcile library failed for %@: %@", bid, e);
+        }
+    }
+
+    if (addedInfos.count > 0 && [lib respondsToSelector:notifyAddSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(lib, notifyAddSel, addedInfos);
+            CALogInfo(@"CARPLAY", @"Injected %lu bridged iOS apps into CarPlay.app FBSApplicationLibrary!",
+                      (unsigned long)addedInfos.count);
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+#pragma mark - Dock Split-Screen Button Inside CarPlay.app
+
+@interface CACarPlayDockTarget : NSObject
++ (instancetype)shared;
+- (void)handleDockSplitButtonTapped;
+@end
+
+@implementation CACarPlayDockTarget
++ (instancetype)shared {
+    static CACarPlayDockTarget *t;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ t = [[CACarPlayDockTarget alloc] init]; });
+    return t;
+}
+- (void)handleDockSplitButtonTapped {
+    CARequestToggleSplitFromCarPlay(gCurrentDashboard, @"CarPlayDockButton");
+}
+@end
+
+static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewController *statusBarVC) {
+    if (!statusBarVC || !statusBarVC.isViewLoaded || !statusBarVC.view || ![CAPrefs shared].enabled) return;
+
+    UIButton *btn = (UIButton *)[statusBarVC.view viewWithTag:kCACarPlayDockSplitBtnTag];
+    if (!btn) {
+        btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.tag = kCACarPlayDockSplitBtnTag;
+        [btn setTitle:@"◫" forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
+        btn.layer.cornerRadius = 9.0;
+        btn.layer.borderWidth = 1.0;
+        btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        [btn addTarget:[CACarPlayDockTarget shared]
+                action:@selector(handleDockSplitButtonTapped)
+      forControlEvents:UIControlEventTouchUpInside];
+        [statusBarVC.view addSubview:btn];
+        CALogInfo(@"CARPLAY", @"Injected Split-Screen ◫ button into real CarPlay.app DBRootStatusBarViewController (%@)",
+                  NSStringFromCGRect(statusBarVC.view.bounds));
+    }
+    gActiveDockSplitButton = btn;
+    CAUpdateDockSplitButtonHighlight();
+
+    CGRect sbBounds = statusBarVC.view.bounds;
+    if (sbBounds.size.width < 20 || sbBounds.size.height < 20) return;
+
+    UIView *homeBtn = [statusBarVC respondsToSelector:@selector(homeButton)] ? [statusBarVC homeButton] : nil;
+    BOOL isVertical = (sbBounds.size.height >= sbBounds.size.width);
+    if (isVertical) {
+        CGFloat side = MIN(sbBounds.size.width - 10.0, 38.0);
+        CGFloat x = floor((sbBounds.size.width - side) * 0.5);
+        CGFloat y = sbBounds.size.height - side - 52.0;
+        if (homeBtn && homeBtn.superview) {
+            CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
+            if (hf.origin.y > side + 10.0) {
+                y = hf.origin.y - side - 6.0;
+            }
+        }
+        btn.frame = CGRectMake(x, y, side, side);
+    } else {
+        CGFloat side = MIN(sbBounds.size.height - 8.0, 36.0);
+        CGFloat y = floor((sbBounds.size.height - side) * 0.5);
+        CGFloat x = sbBounds.size.width - side - 54.0;
+        if (homeBtn && homeBtn.superview) {
+            CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
+            if (hf.origin.x > side + 10.0) {
+                x = hf.origin.x - side - 8.0;
+            }
+        }
+        btn.frame = CGRectMake(x, y, side, side);
+    }
+    [statusBarVC.view bringSubviewToFront:btn];
+}
+
+#pragma mark - UDP Command Listener (SpringBoard State Sync & PC USB Head-Unit Bridge)
+
+static void CAStartCarPlayAppUDPListener(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return;
+        int yes = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(49723);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            close(fd);
+            return;
+        }
+        gCPListenFD = fd;
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(src, ^{
+            char buf[1536];
+            while (1) {
+                struct sockaddr_in peer;
+                socklen_t plen = sizeof(peer);
+                ssize_t n = recvfrom(gCPListenFD, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&peer, &plen);
+                if (n <= 0) break;
+                buf[n] = '\0';
+                NSString *msg = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+                if (!msg.length) continue;
+
+                if ([msg hasPrefix:@"SB_STATE|"]) {
+                    for (NSString *p in [[msg substringFromIndex:9] componentsSeparatedByString:@"|"]) {
+                        if ([p hasPrefix:@"visible="]) gSBOverlayVisible = [[p substringFromIndex:8] boolValue];
+                        else if ([p hasPrefix:@"split="]) gSBSplitActive = [[p substringFromIndex:6] boolValue];
+                    }
+                    CAUpdateDockSplitButtonHighlight();
+                } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
+                    if (gCurrentDashboard) {
+                        CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
+                    }
+                } else if ([msg hasPrefix:@"HU_SIM|"]) {
+                    // Commands arriving from the Windows PC CarPlay Head-Unit Emulator over USB -> routed THROUGH real CarPlay.app!
+                    NSArray<NSString *> *parts = [msg componentsSeparatedByString:@"|"];
+                    NSString *sub = (parts.count >= 2) ? parts[1] : @"";
+                    NSString *simMetrics = (parts.count >= 3 && [parts[2] containsString:@","])
+                        ? [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@"|"]
+                        : @"0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM";
+
+                    if ([sub isEqualToString:@"HELLO"]) {
+                        CAReconcileCarPlayApplicationLibrary(nil);
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT] Connected to real com.apple.CarPlayApp (pid=%d)! Forwarding CP_ATTACH to SpringBoard.", getpid());
+                        NSString *ack = [NSString stringWithFormat:@"HU_ACK|pid=%d|apps=%lu",
+                                         getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
+                        NSData *ackData = [ack dataUsingEncoding:NSUTF8StringEncoding];
+                        sendto(gCPListenFD, ackData.bytes, ackData.length, 0, (const struct sockaddr *)&peer, plen);
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", simMetrics]);
+                    } else if ([sub isEqualToString:@"TAP_ICON"] && parts.count >= 3) {
+                        NSString *bid = parts[2];
+                        NSString *m = (parts.count >= 4)
+                            ? [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@"|"]
+                            : @"0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM";
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_OPEN %@", bid);
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_OPEN|%@|%@", bid, m]);
+                    } else if ([sub isEqualToString:@"TAP_SPLIT"]) {
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_SPLIT_TOGGLE");
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_TOGGLE|%@", simMetrics]);
+                    } else if ([sub isEqualToString:@"TAP_HOME"]) {
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_HOME");
+                        CASendToSpringBoard(@"CP_HOME");
+                    }
+                }
+            }
+        });
+        dispatch_resume(src);
+        gCPListenSource = src;
+        CALogInfo(@"IPC", @"CarPlay.app UDP command listener ready on 127.0.0.1:49723");
+    });
+}
+
+#pragma mark - CarKit & DashBoard Hooks Inside com.apple.CarPlayApp
+
+static CRCarPlayAppDeclaration *CAEnsureBridgedDeclarationInCarPlay(CRCarPlayAppDeclaration *decl, NSString *bundleID, NSString *path) {
+    if (![CAPrefs shared].enabled || !bundleID.length || ![[CAPrefs shared] isAppBridged:bundleID]) {
+        return decl;
+    }
+    if (!decl) {
+        decl = CABuildSyntheticDeclaration(bundleID, path);
+    } else {
+        SEL mapsSel = NSSelectorFromString(@"setSupportsMaps:");
+        if ([decl respondsToSelector:mapsSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, mapsSel, YES);
+        }
+        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
+            [decl setSupportsTemplates:NO];
+        }
+    }
+    return decl;
+}
+
+static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *policy, NSString *bid) {
+    if (![CAPrefs shared].enabled || !bid.length || ![[CAPrefs shared] isAppBridged:bid]) {
+        return policy;
+    }
+    if (!policy) {
+        Class polCls = NSClassFromString(@"CRCarPlayAppPolicy");
+        if (polCls) policy = [[polCls alloc] init];
+    }
+    if (!policy) return nil;
+
+    [policy setCarPlaySupported:YES];
+    [policy setCanDisplayOnCarScreen:YES];
+    [policy setBadgesAppIcon:YES];
+    [policy setShowsNotifications:YES];
+    [policy setLaunchUsingSiri:NO];
+    [policy setLaunchNotificationsUsingSiri:NO];
+    [policy setLaunchUsingMusicUIService:NO];
+    [policy setLaunchUsingTemplateUI:NO];
+    if ([policy applicationCategory] == 0) {
+        [policy setApplicationCategory:16];
+    }
+    return policy;
+}
+
+%hook DashBoard
+
+- (id)_newApplicationLibrary {
+    id lib = %orig;
+    if (lib) {
+        gActiveAppLibrary = lib;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CAReconcileCarPlayApplicationLibrary(lib);
+        });
+    }
+    return lib;
+}
+
+%end
+
+%hook CRCarPlayAppDeclaration
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID entitlements:(id)ents infoPlist:(id)info {
+    return CAEnsureBridgedDeclarationInCarPlay(%orig, bundleID, nil);
+}
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents {
+    return CAEnsureBridgedDeclarationInCarPlay(%orig, bundleID, nil);
+}
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents bundlePath:(NSString *)path {
+    return CAEnsureBridgedDeclarationInCarPlay(%orig, bundleID, path);
+}
+
++ (id)declarationForAppProxy:(LSApplicationProxy *)proxy {
+    NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? [proxy applicationIdentifier] : nil;
+    return CAEnsureBridgedDeclarationInCarPlay(%orig, bid, nil);
+}
+
+%end
+
+%hook CRCarPlayAppPolicyEvaluator
+
+- (CRCarPlayAppPolicy *)effectivePolicyForAppDeclaration:(CRCarPlayAppDeclaration *)decl {
+    NSString *bid = (decl && [decl respondsToSelector:@selector(bundleIdentifier)]) ? decl.bundleIdentifier : nil;
+    return CAApplyBridgedPolicyInCarPlay(%orig, bid);
+}
+
+- (CRCarPlayAppPolicy *)effectivePolicyForAppDeclaration:(CRCarPlayAppDeclaration *)decl
+                         inVehicleWithCertificateSerial:(id)serial {
+    NSString *bid = (decl && [decl respondsToSelector:@selector(bundleIdentifier)]) ? decl.bundleIdentifier : nil;
+    return CAApplyBridgedPolicyInCarPlay(%orig, bid);
+}
+
+%end
+
+%hook DBEnvironmentConfiguration
+
+- (CRCarPlayAppPolicy *)policyForApplicationInfo:(DBApplicationInfo *)appInfo {
+    NSString *bid = (appInfo && [appInfo respondsToSelector:@selector(bundleIdentifier)]) ? [appInfo bundleIdentifier] : nil;
+    return CAApplyBridgedPolicyInCarPlay(%orig, bid);
+}
+
+%end
+
+%hook DBApplicationInfo
+
+- (void)_loadFromProxy:(LSApplicationProxy *)proxy {
+    %orig;
+    NSString *bid = [self bundleIdentifier];
+    if ([CAPrefs shared].enabled && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+        if (![self carPlayDeclaration]) {
+            CRCarPlayAppDeclaration *decl = CABuildSyntheticDeclaration(bid, nil);
+            Ivar iv = class_getInstanceVariable([self class], "_carPlayDeclaration");
+            if (iv && decl) {
+                object_setIvar(self, iv, decl);
+            }
+        }
+    }
+}
+
+- (CRCarPlayAppDeclaration *)carPlayDeclaration {
+    CRCarPlayAppDeclaration *orig = %orig;
+    NSString *bid = [self bundleIdentifier];
+    if (!orig && [CAPrefs shared].enabled && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+        orig = CABuildSyntheticDeclaration(bid, nil);
+    }
+    return orig;
+}
+
+- (BOOL)isValid {
+    if ([CAPrefs shared].enabled && [[CAPrefs shared] isAppBridged:[self bundleIdentifier]]) {
+        return YES;
+    }
+    return %orig;
+}
+
+- (BOOL)isHidden {
+    if ([CAPrefs shared].enabled && [[CAPrefs shared] isAppBridged:[self bundleIdentifier]]) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (BOOL)presentsFullScreen {
+    if ([CAPrefs shared].enabled && [[CAPrefs shared] isAppBridged:[self bundleIdentifier]]) {
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+
+%hook DBIconModel
+
+- (NSArray<NSString *> *)hiddenBundleIdentifiers {
+    NSArray<NSString *> *orig = %orig;
+    if (![CAPrefs shared].enabled || !orig.count) return orig;
+    NSMutableArray<NSString *> *filtered = [NSMutableArray arrayWithCapacity:orig.count];
+    for (NSString *bid in orig) {
+        if (![[CAPrefs shared] isAppBridged:bid]) {
+            [filtered addObject:bid];
+        }
+    }
+    return filtered;
+}
+
+- (BOOL)isIconVisible:(id)icon {
+    if ([CAPrefs shared].enabled && icon) {
+        NSString *bid = nil;
+        if ([icon respondsToSelector:@selector(applicationBundleID)]) {
+            bid = [icon performSelector:@selector(applicationBundleID)];
+        } else if ([icon respondsToSelector:@selector(leafIdentifier)]) {
+            bid = [icon performSelector:@selector(leafIdentifier)];
+        }
+        if ([bid isKindOfClass:[NSString class]] && [[CAPrefs shared] isAppBridged:bid]) {
+            return YES;
+        }
+    }
+    return %orig;
+}
+
+%end
+
+%hook DBLeafIconDataSource
+
+- (UIImage *)icon:(id)icon imageWithInfo:(struct SBIconImageInfo)info {
+    UIImage *orig = %orig;
+    if (orig) return orig;
+    NSString *bid = nil;
+    if ([self respondsToSelector:@selector(identifier)]) {
+        bid = [(id)self performSelector:@selector(identifier)];
+    }
+    if (!bid.length && icon && [icon respondsToSelector:@selector(applicationBundleID)]) {
+        bid = [icon performSelector:@selector(applicationBundleID)];
+    }
+    if (bid.length && [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
+        return [UIImage _applicationIconImageForBundleIdentifier:bid format:2 scale:(info.scale > 0 ? info.scale : 2.0)];
+    }
+    return orig;
+}
+
+%end
+
+#pragma mark - Icon Tap, Dock Tap, Split Button & Home Button Hooks Inside CarPlay.app
+
+%hook SBHIconManager
+
+- (void)iconTapped:(id)iconView {
+    if ([CAPrefs shared].enabled && iconView) {
+        id icon = [iconView respondsToSelector:@selector(icon)] ? [iconView performSelector:@selector(icon)] : nil;
+        NSString *bid = nil;
+        if (icon && [icon respondsToSelector:@selector(applicationBundleID)]) {
+            bid = [icon performSelector:@selector(applicationBundleID)];
+        } else if (icon && [icon respondsToSelector:@selector(leafIdentifier)]) {
+            bid = [icon performSelector:@selector(leafIdentifier)];
+        }
+        if ([bid isKindOfClass:[NSString class]] && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+            CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"SBHIconManager");
+            return;
+        }
+        if (gSBOverlayVisible) {
+            CASendToSpringBoard(@"CP_HIDE");
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook DBAppDockViewController
+
+- (void)_dockButtonPressed:(id)sender {
+    if ([CAPrefs shared].enabled && sender) {
+        NSString *bid = [sender respondsToSelector:@selector(bundleIdentifier)]
+            ? [sender performSelector:@selector(bundleIdentifier)] : nil;
+        if ([bid isKindOfClass:[NSString class]] && bid.length) {
+            if ([[CAPrefs shared] isAppBridged:bid]) {
+                CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"DBAppDock");
+                return;
+            } else if (gSBOverlayVisible) {
+                CASendToSpringBoard(@"CP_HIDE");
+            }
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook DBRootStatusBarViewController
+
+- (void)viewDidLoad {
+    %orig;
+    CAInjectAndLayoutSplitButtonInStatusBarVC(self);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    CAInjectAndLayoutSplitButtonInStatusBarVC(self);
+}
+
+- (void)homeButtonUp:(id)sender {
+    if ([CAPrefs shared].enabled && gSBOverlayVisible) {
+        CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] Home button pressed while CarAir active -> CP_HOME");
+        gSBOverlayVisible = NO;
+        CAUpdateDockSplitButtonHighlight();
+        CASendToSpringBoard(@"CP_HOME");
+        UIView *hb = [self respondsToSelector:@selector(homeButton)] ? [self homeButton] : nil;
+        SEL cancelSel = NSSelectorFromString(@"homeButtonCancel:");
+        if (hb && [hb respondsToSelector:cancelSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(hb, cancelSel, sender);
+            return;
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook DBDashboardRootViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (gCurrentDashboard) {
+        CASendDashboardAttach(gCurrentDashboard, @"RootVCLayout");
+    }
+}
+
+%end
+
+%hook DBFocusController
+
+- (void)takeWithPriority:(double)priority
+                  reason:(NSString *)reason
+               forWindow:(UIWindow *)window
+        bundleIdentifier:(NSString *)bundleID
+                     pid:(int)pid
+                   scene:(id)scene
+                 heading:(NSUInteger)heading
+            focusedFrame:(CGRect)frame {
+    %orig;
+    if (gSBOverlayVisible && window && ![reason isEqualToString:@"notification"]) {
+        NSString *wCls = NSStringFromClass([window class]) ?: @"";
+        if ([wCls containsString:@"Siri"] || [bundleID isEqualToString:@"com.apple.InCallService"]) {
+            CALogInfo(@"CARPLAY", @"CarPlay Siri/Call took focus (%@ / %@) -> hiding CarAir overlay temporarily", wCls, reason);
+            gSBOverlayVisible = NO;
+            CAUpdateDockSplitButtonHighlight();
+            CASendToSpringBoard(@"CP_HIDE");
+        }
+    }
+}
+
+%end
+
+%hook DBDashboard
+
+- (id)initWithWindowScene:(UIWindowScene *)windowScene environmentConfiguration:(DBEnvironmentConfiguration *)env {
+    DBDashboard *dash = %orig;
+    if (dash) {
+        gCurrentDashboard = dash;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CAReconcileCarPlayApplicationLibrary(nil);
+            CASendDashboardAttach(dash, @"initWithWindowScene");
+        });
+    }
+    return dash;
+}
+
+- (void)handleConnect {
+    %orig;
+    gCurrentDashboard = self;
+    CAReconcileCarPlayApplicationLibrary(nil);
+    CASendDashboardAttach(self, @"handleConnect");
+}
+
+- (void)_handleCarPlayUIReady {
+    %orig;
+    gCurrentDashboard = self;
+    CAReconcileCarPlayApplicationLibrary(nil);
+    CASendDashboardAttach(self, @"carPlayUIReady");
+}
+
+- (void)_screenDidBecomeAvailable:(id)arg1 {
+    %orig;
+    gCurrentDashboard = self;
+    CASendDashboardAttach(self, @"screenDidBecomeAvailable");
+}
+
+- (void)_updateWindowFrames {
+    %orig;
+    CASendDashboardAttach(self, @"updateWindowFrames");
+}
+
+- (void)environmentConfiguration:(id)env
+viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
+                  safeAreaInsets:(UIEdgeInsets)fromInsets
+                 toViewAreaFrame:(CGRect)toFrame
+                  safeAreaInsets:(UIEdgeInsets)toInsets
+                        duration:(double)duration
+           transitionControlType:(NSUInteger)ctrlType {
+    %orig;
+    CASendDashboardAttach(self, @"viewAreaDidChange");
+}
+
+- (BOOL)preflightRequiredForApplicationInfo:(DBApplicationInfo *)appInfo {
+    if ([CAPrefs shared].enabled && appInfo && [[CAPrefs shared] isAppBridged:[appInfo bundleIdentifier]]) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)_createBackgroundSceneForTemplateAppBundleID:(NSString *)bundleID {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].forcePhoneModeForNavApps &&
+        bundleID.length && [[CAPrefs shared] isAppBridged:bundleID]) {
+        CALogInfo(@"CARPLAY", @"Blocked CarPlay background CPTemplate scene for bridged app: %@", bundleID);
+        return;
+    }
+    %orig;
+}
+
+- (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url {
+    NSString *bid = appInfo ? [appInfo bundleIdentifier] : nil;
+    if ([CAPrefs shared].enabled && bid.length) {
+        if ([[CAPrefs shared] isAppBridged:bid]) {
+            CARequestOpenBridgedAppFromCarPlay(bid, self, @"_launchAppWithInfo");
+            return;
+        } else if (gSBOverlayVisible) {
+            CASendToSpringBoard(@"CP_HIDE");
+        }
+    }
+    %orig;
+}
+
+- (void)_homeTapped:(id)sender {
+    if (gSBOverlayVisible) {
+        gSBOverlayVisible = NO;
+        CAUpdateDockSplitButtonHighlight();
+        CASendToSpringBoard(@"CP_HOME");
+    }
+    %orig;
+}
+
+- (void)_handleHomeEvent:(id)event {
+    if (gSBOverlayVisible) {
+        gSBOverlayVisible = NO;
+        CAUpdateDockSplitButtonHighlight();
+        CASendToSpringBoard(@"CP_HOME");
+    }
+    %orig;
+}
+
+- (void)_handleReturnToHomeScreenEvent:(id)event {
+    if (gSBOverlayVisible) {
+        gSBOverlayVisible = NO;
+        CAUpdateDockSplitButtonHighlight();
+        CASendToSpringBoard(@"CP_HOME");
+    }
+    %orig;
+}
+
+- (BOOL)handleACHomeUp:(NSUInteger)arg1 {
+    if (gSBOverlayVisible) {
+        gSBOverlayVisible = NO;
+        CAUpdateDockSplitButtonHighlight();
+        CASendToSpringBoard(@"CP_HOME");
+    }
+    return %orig;
+}
+
+- (void)lockOutController:(id)ctrl
+ didChangeFromLockoutMode:(NSInteger)fromMode
+            toLockOutMode:(NSInteger)toMode
+                 animated:(BOOL)anim
+               takeScreen:(BOOL)take {
+    if ([CAPrefs shared].enabled && [CAPrefs shared].keepAliveWhenLocked && toMode != 0) {
+        %orig(ctrl, fromMode, 0, NO, NO);
+        return;
+    }
+    %orig;
+}
+
+- (void)_screenDidBecomeUnavailable:(id)arg1 {
+    CASendToSpringBoard(@"CP_UNAVAILABLE");
+    %orig;
+}
+
+- (void)invalidate {
+    if (gCurrentDashboard == self) {
+        gCurrentDashboard = nil;
+    }
+    CASendToSpringBoard(@"CP_DETACH");
+    %orig;
+}
+
+%end
+
+%ctor {
+    @autoreleasepool {
+        dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/CarPlayServices.framework/CarPlayServices", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/DashBoard.framework/DashBoard", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardHome.framework/SpringBoardHome", RTLD_NOW);
+
+        [CAPrefs shared];
+        CALogInstallCrashAndMemoryMonitors(@"CarPlayApp");
+        CAStartCarPlayAppUDPListener();
+
+        int prefToken = 0;
+        notify_register_dispatch("com.carair.prefs.changed", &prefToken, dispatch_get_main_queue(), ^(__unused int t) {
+            [[CAPrefs shared] reload];
+            CAReconcileCarPlayApplicationLibrary(nil);
+            if (gCurrentDashboard) {
+                CASendDashboardAttach(gCurrentDashboard, @"prefsChanged");
+            }
+        });
+
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.0.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+                  getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
+        %init;
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CAReconcileCarPlayApplicationLibrary(nil);
+            DBDashboard *d = CAResolveActiveDashboard();
+            if (d) {
+                CASendDashboardAttach(d, @"ctorLateAttach");
+            }
+        });
+    }
+}

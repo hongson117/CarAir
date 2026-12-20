@@ -1,4 +1,5 @@
 #import "CAIPCBridge.h"
+#import "CACarPlayManager.h"
 #import "CALogger.h"
 #import "CAPrefs.h"
 #include <arpa/inet.h>
@@ -241,6 +242,81 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         [self parseWazeKeyValueTelemetry:kvBody];
         return;
     }
+
+    if ([msg hasPrefix:@"CP_"]) {
+        [self handleCarPlayProcessMessage:msg];
+        return;
+    }
+}
+
+static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
+                                 NSUInteger startIdx,
+                                 CGRect *outContent,
+                                 CGSize *outFull,
+                                 BOOL *outDockRight,
+                                 BOOL *outWireless,
+                                 NSString **outScreenID) {
+    if (parts.count < startIdx + 4) return NO;
+    NSArray<NSString *> *cf = [parts[startIdx] componentsSeparatedByString:@","];
+    NSArray<NSString *> *fs = [parts[startIdx + 1] componentsSeparatedByString:@","];
+    if (cf.count < 4 || fs.count < 2) return NO;
+
+    *outContent = CGRectMake(cf[0].doubleValue, cf[1].doubleValue, cf[2].doubleValue, cf[3].doubleValue);
+    *outFull = CGSizeMake(fs[0].doubleValue, fs[1].doubleValue);
+    *outDockRight = parts[startIdx + 2].boolValue;
+    *outWireless = parts[startIdx + 3].boolValue;
+    *outScreenID = (parts.count > startIdx + 4) ? parts[startIdx + 4] : @"";
+    return YES;
+}
+
+- (void)handleCarPlayProcessMessage:(NSString *)msg {
+    NSArray<NSString *> *parts = [msg componentsSeparatedByString:@"|"];
+    NSString *cmd = parts.firstObject ?: @"";
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([cmd isEqualToString:@"CP_ATTACH"]) {
+            CGRect cf = CGRectZero; CGSize fs = CGSizeZero; BOOL dr = NO, wl = NO; NSString *sid = @"";
+            if (CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid)) {
+                [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf
+                                                                fullScreenSize:fs
+                                                                     dockRight:dr
+                                                                      wireless:wl
+                                                                      screenID:sid];
+            }
+        } else if ([cmd isEqualToString:@"CP_OPEN"] && parts.count >= 2) {
+            NSString *bid = parts[1];
+            CGRect cf = [CACarPlayManager shared].currentContentFrame;
+            CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
+            BOOL dr = [CACarPlayManager shared].isDockOnRight;
+            BOOL wl = [CACarPlayManager shared].isWirelessSession;
+            NSString *sid = @"";
+            CAParseMetricsFields(parts, 2, &cf, &fs, &dr, &wl, &sid);
+            [[CACarPlayManager shared] handleCarPlayOpenBundleID:bid
+                                                    contentFrame:cf
+                                                  fullScreenSize:fs
+                                                       dockRight:dr
+                                                        wireless:wl
+                                                        screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_SPLIT_TOGGLE"]) {
+            CGRect cf = [CACarPlayManager shared].currentContentFrame;
+            CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
+            BOOL dr = [CACarPlayManager shared].isDockOnRight;
+            BOOL wl = [CACarPlayManager shared].isWirelessSession;
+            NSString *sid = @"";
+            CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid);
+            [[CACarPlayManager shared] handleCarPlayToggleSplitWithContentFrame:cf
+                                                                 fullScreenSize:fs
+                                                                      dockRight:dr
+                                                                       wireless:wl
+                                                                       screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_HOME"] || [cmd isEqualToString:@"CP_HIDE"]) {
+            [[CACarPlayManager shared] handleCarPlayHomeOrHide];
+        } else if ([cmd isEqualToString:@"CP_UNAVAILABLE"]) {
+            [[CACarPlayManager shared] handleCarPlayScreenUnavailable];
+        } else if ([cmd isEqualToString:@"CP_DETACH"]) {
+            [[CACarPlayManager shared] handleCarPlayDetach];
+        }
+    });
 }
 
 - (void)parseWazeKeyValueTelemetry:(NSString *)kvBody {
