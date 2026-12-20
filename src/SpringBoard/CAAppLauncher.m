@@ -1,8 +1,8 @@
 #import "CAAppLauncher.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
+#import "CARootPath.h"
 #import <objc/runtime.h>
-#include <roothide.h>
 
 @implementation CAAppEntry
 @end
@@ -57,10 +57,10 @@
 
 - (UIImage *)carAirBrandIcon {
     if (self.cachedBrandIcon) return self.cachedBrandIcon;
-    NSString *p1 = jbroot(@"/Library/PreferenceBundles/CarAirPrefs.bundle/HeaderIcon@3x.png");
+    NSString *p1 = CAJBPath(@"/Library/PreferenceBundles/CarAirPrefs.bundle/HeaderIcon@3x.png");
     UIImage *img = [UIImage imageWithContentsOfFile:p1];
     if (!img) {
-        NSString *p2 = jbroot(@"/Library/PreferenceBundles/CarAirPrefs.bundle/icon@3x.png");
+        NSString *p2 = CAJBPath(@"/Library/PreferenceBundles/CarAirPrefs.bundle/icon@3x.png");
         img = [UIImage imageWithContentsOfFile:p2];
     }
     if (img) self.cachedBrandIcon = img;

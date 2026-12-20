@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
+#import "CARootPath.h"
 #include <notify.h>
-#include <roothide.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +26,7 @@ static void print_usage(void) {
 }
 
 static void update_pref(NSString *key, id val) {
-    NSString *path = jbroot(@"/var/mobile/Library/Preferences/com.carair.prefs.plist");
+    NSString *path = CAJBPath(@"/var/mobile/Library/Preferences/com.carair.prefs.plist");
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
     if (val) d[key] = val;
     else [d removeObjectForKey:key];

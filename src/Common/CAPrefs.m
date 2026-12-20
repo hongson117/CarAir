@@ -1,5 +1,5 @@
 #import "CAPrefs.h"
-#include <roothide.h>
+#import "CARootPath.h"
 #include <notify.h>
 
 NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
@@ -32,7 +32,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @implementation CAPrefs
 
 + (NSString *)prefsPath {
-    return jbroot(@"/var/mobile/Library/Preferences/com.carair.prefs.plist");
+    return CAJBPath(@"/var/mobile/Library/Preferences/com.carair.prefs.plist");
 }
 
 + (instancetype)shared {

@@ -1,4 +1,8 @@
-export THEOS_PACKAGE_SCHEME = roothide
+ifdef CARAIR_BUILD_ROOTFUL
+unexport THEOS_PACKAGE_SCHEME
+else
+export THEOS_PACKAGE_SCHEME ?= roothide
+endif
 export TARGET := iphone:clang:16.5:15.0
 export ARCHS := arm64 arm64e
 

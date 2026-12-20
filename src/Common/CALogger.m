@@ -1,7 +1,7 @@
 #import "CALogger.h"
 #import "CAPrefs.h"
+#import "CARootPath.h"
 #import <UIKit/UIKit.h>
-#include <roothide.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -58,11 +58,11 @@ static void CASendUDPLogToSpringBoard(NSString *payload) {
 }
 
 NSString *CALogFilePath(void) {
-    return jbroot(@"/var/mobile/Library/Logs/CarAir.log");
+    return CAJBPath(@"/var/mobile/Library/Logs/CarAir.log");
 }
 
 NSString *CADumpFilePath(void) {
-    return jbroot(@"/var/mobile/Library/Logs/CarAir_RuntimeDump_20H364.txt");
+    return CAJBPath(@"/var/mobile/Library/Logs/CarAir_RuntimeDump_20H364.txt");
 }
 
 static NSString *CALevelString(CALogLevel level) {

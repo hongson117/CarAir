@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 TOOL_NAME = carairctl
 carairctl_FILES = carairctl.m
-carairctl_CFLAGS = -fobjc-arc
+carairctl_CFLAGS = -fobjc-arc -I../src/Common
 carairctl_INSTALL_PATH = /usr/bin
 carairctl_CODESIGN_FLAGS = -Sentitlements.plist
 

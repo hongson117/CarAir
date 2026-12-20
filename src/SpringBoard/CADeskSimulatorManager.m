@@ -5,7 +5,7 @@
 #import "CAWazeBubbleView.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
-#include <roothide.h>
+#import "CARootPath.h"
 #include <notify.h>
 #include <dlfcn.h>
 
@@ -459,7 +459,7 @@
             }];
         }
         if (img) {
-            NSString *outPath = jbroot(@"/var/mobile/Library/Logs/CarAir_Screen.png");
+            NSString *outPath = CAJBPath(@"/var/mobile/Library/Logs/CarAir_Screen.png");
             NSData *png = UIImagePNGRepresentation(img);
             BOOL ok = [png writeToFile:outPath atomically:YES];
             CALogInfo(@"CORE", @"Captured screenshot: %@ (ok=%d, size=%lu bytes, %.0fx%.0f)",
