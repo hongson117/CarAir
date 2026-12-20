@@ -473,6 +473,18 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 
 #pragma mark - HTTP / JSON / Touch Control Endpoints on 127.0.0.1:49731
 
+static BOOL CASendAllBytes(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t rem = len;
+    while (rem > 0) {
+        ssize_t w = send(fd, p, rem, 0);
+        if (w <= 0) return NO;
+        p += w;
+        rem -= (size_t)w;
+    }
+    return YES;
+}
+
 - (void)acceptPendingConnections {
     while (self.listenFD >= 0) {
         struct sockaddr_in clientAddr;
@@ -480,8 +492,15 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
         int cfd = accept(self.listenFD, (struct sockaddr *)&clientAddr, &len);
         if (cfd < 0) break;
 
+        // CRITICAL ON DARWIN/BSD: accepted sockets inherit O_NONBLOCK from listenFD!
+        // Clear O_NONBLOCK so recv() honors SO_RCVTIMEO and send() delivers full 1280x720 JPEGs!
+        int cflags = fcntl(cfd, F_GETFL, 0);
+        if (cflags >= 0) {
+            fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK);
+        }
         int one = 1;
         setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
         struct timeval tv;
         tv.tv_sec = 4;
         tv.tv_usec = 0;
@@ -592,8 +611,8 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                          @"Connection: close\r\n\r\n",
                          (unsigned long)jpg.length];
         NSData *hdrData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
-        send(cfd, hdrData.bytes, hdrData.length, 0);
-        if (jpg.length) send(cfd, jpg.bytes, jpg.length, 0);
+        CASendAllBytes(cfd, hdrData.bytes, hdrData.length);
+        if (jpg.length) CASendAllBytes(cfd, jpg.bytes, jpg.length);
         close(cfd);
         return;
     }
@@ -681,8 +700,8 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                      @"Connection: close\r\n\r\n",
                      (unsigned long)json.length];
     NSData *hdrData = [hdr dataUsingEncoding:NSUTF8StringEncoding];
-    send(cfd, hdrData.bytes, hdrData.length, 0);
-    if (json.length) send(cfd, json.bytes, json.length, 0);
+    CASendAllBytes(cfd, hdrData.bytes, hdrData.length);
+    if (json.length) CASendAllBytes(cfd, json.bytes, json.length);
     close(cfd);
 }
 
