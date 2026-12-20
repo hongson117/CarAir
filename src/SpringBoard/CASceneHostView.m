@@ -226,15 +226,21 @@
     CGFloat scale = [CAPrefs shared].contentScale;
     if (scale < 0.65 || scale > 1.15) scale = 0.85;
 
-    CGFloat logicalW = round(b.size.width / scale);
-    CGFloat logicalH = round(b.size.height / scale);
+    // Never allow logical scene width below 375pt (standard iPhone width) when user drags split ratio to 60:40 or 70:30,
+    // so OpenGL/Metal map engines (Waze Mod, Google Maps) and mobile UIKit layouts never collapse or drop viewports!
+    CGFloat maxAllowedScaleForMinWidth = b.size.width / 375.0;
+    CGFloat effScale = MIN(scale, maxAllowedScaleForMinWidth);
+    if (effScale < 0.40) effScale = 0.40;
+
+    CGFloat logicalW = round(b.size.width / effScale);
+    CGFloat logicalH = round(b.size.height / effScale);
     CGRect logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
 
     // Position and scale the _UIScenePresentationView cleanly in view center
     self.presentationView.transform = CGAffineTransformIdentity;
     self.presentationView.bounds = logicalFrame;
     self.presentationView.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    self.presentationView.transform = CGAffineTransformMakeScale(scale, scale);
+    self.presentationView.transform = CGAffineTransformMakeScale(effScale, effScale);
 
     if (!force && CGRectEqualToRect(self.lastAppliedLogicalFrame, logicalFrame)) {
         return;

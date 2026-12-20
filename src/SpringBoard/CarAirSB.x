@@ -16,7 +16,7 @@
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
     [[CAIPCBridge shared] start];
-    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.4 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
+    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v1.1.5 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wazeKeepAlive=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -353,7 +353,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedCarPlayPolicy(CRCarPlayAppPolicy *polic
         CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALogInfo(@"BOOT", @"CarAirSB v1.1.4 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
+        CALogInfo(@"BOOT", @"CarAirSB v1.1.5 initialized hooks for SpringBoard + CarKit + DashBoard + Waze IPC.");
         %init;
     }
 }

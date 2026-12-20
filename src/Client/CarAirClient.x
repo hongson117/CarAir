@@ -626,7 +626,7 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v1.1.4 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
+        CALogInfo(@"CLIENT", @"CarAirClient v1.1.5 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
