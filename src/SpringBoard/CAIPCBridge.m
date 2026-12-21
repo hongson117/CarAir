@@ -332,6 +332,18 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
         return;
     }
 
+    if ([msg hasPrefix:@"CLIENT_FULL|"]) {
+        NSArray<NSString *> *parts = [[msg substringFromIndex:12] componentsSeparatedByString:@"|"];
+        if (parts.count >= 2 && parts[0].length > 0) {
+            NSString *bid = parts[0];
+            BOOL wantFull = [parts[1] boolValue];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared] handleClientRequestedFullscreen:wantFull forBundleID:bid];
+            });
+        }
+        return;
+    }
+
     if ([msg hasPrefix:@"MEDIA_WAS_PLAYING|"]) {
         NSString *bid = [msg substringFromIndex:18];
         if (bid.length) {

@@ -1159,6 +1159,29 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end
 
+// Detect when user taps YouTube's (or AVPlayerViewController's) own Fullscreen [ ] button inside 1-Screen mode!
+%hook UIWindowScene
+
+- (void)requestGeometryUpdateWithPreferences:(id)preferences errorHandler:(void (^)(NSError *error))errorHandler {
+    if (!gIsNavigationApp && gIsBridgedClient && [CAPrefs shared].enabled && preferences) {
+        SEL maskSel = NSSelectorFromString(@"interfaceOrientations");
+        if ([preferences respondsToSelector:maskSel]) {
+            UIInterfaceOrientationMask mask = ((UIInterfaceOrientationMask (*)(id, SEL))objc_msgSend)(preferences, maskSel);
+            BOOL wantsLandscapeOnly = ((mask & UIInterfaceOrientationMaskLandscape) != 0) &&
+                                      ((mask & UIInterfaceOrientationMaskPortrait) == 0);
+            BOOL wantsPortraitOnly  = ((mask & UIInterfaceOrientationMaskPortrait) != 0) &&
+                                      ((mask & UIInterfaceOrientationMaskLandscape) == 0);
+            NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+            if (bid.length && (wantsLandscapeOnly || wantsPortraitOnly)) {
+                CASendUDPToSpringBoard([NSString stringWithFormat:@"CLIENT_FULL|%@|%d", bid, wantsLandscapeOnly ? 1 : 0]);
+            }
+        }
+    }
+    %orig;
+}
+
+%end
+
 #pragma mark - Wireless CarPlay AirPlay 2 Video Hijack & Screen-Capture Blank Prevention
 
 // Wireless CarPlay runs over AirPlay 2 Wi-Fi! Without blocking allowsExternalPlayback, AVPlayer (YouTube, Safari,
@@ -1629,7 +1652,7 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.3.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.3.1 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

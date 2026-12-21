@@ -362,41 +362,46 @@
     UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
 
     CGSize mainScrSize = [UIScreen mainScreen].bounds.size;
+    CGFloat minPhoneWidth = MAX(375.0, MIN(mainScrSize.width, mainScrSize.height));
     CGFloat maxSafeLogicalW = MAX(667.0, MAX(mainScrSize.width, mainScrSize.height));
 
-    if (self.cinemaLandscapeFullscreen && self.cinemaZoomMode != 3 && b.size.width >= b.size.height) {
-        // Cinema Full-Max 16:9 Widescreen Mode (0-degree upright Enhanced Windowing on landscape CarPlay display):
-        // Uses native iPhone landscape logical resolution (e.g. 736x414 on iPhone 8 Plus, capped <= maxSafeLogicalW
-        // so @3x CoreAnimation backing stores never clip on ultra-wide 21:9 head units) and fills 100% edge-to-edge!
-        CGFloat baseH = MIN(414.0, round(maxSafeLogicalW * 9.0 / 16.0));
+    if (self.cinemaLandscapeFullscreen && b.size.width >= b.size.height) {
+        // Default Normal Full-Screen Fit (zero zoom/overscaling, 100% contained within visible CarPlay viewport):
+        CGFloat baseH = minPhoneWidth;
         effScale = b.size.height / baseH;
         if (effScale < 0.24) effScale = 0.24;
         CGFloat logicalH = baseH;
-        CGFloat logicalW = MAX(640.0, round(b.size.width / effScale));
-        if (logicalW > maxSafeLogicalW) {
+        CGFloat logicalW = round(b.size.width / effScale);
+        if (logicalW < minPhoneWidth) {
+            logicalW = minPhoneWidth;
+            effScale = b.size.width / logicalW;
+            logicalH = MAX(260.0, round(b.size.height / effScale));
+        } else if (logicalW > maxSafeLogicalW) {
             logicalW = maxSafeLogicalW;
             effScale = b.size.width / logicalW;
-            logicalH = MAX(280.0, round(b.size.height / effScale));
+            logicalH = MAX(260.0, round(b.size.height / effScale));
         }
         logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
-        if (self.cinemaZoomMode == 1) zoomMult = 1.15;
-        else if (self.cinemaZoomMode == 2) zoomMult = 1.28;
+        zoomMult = 1.0;
         targetOrientation = UIInterfaceOrientationPortrait;
     } else {
         CGFloat scale = [CAPrefs shared].contentScale;
         if (scale < 0.65 || scale > 1.15) scale = 0.85;
 
-        CGFloat maxScaleW = b.size.width / 375.0;
+        // Guarantee logicalW >= minPhoneWidth (414pt on iPhone 8 Plus) so app UI never overflows horizontally!
+        CGFloat maxScaleW = b.size.width / minPhoneWidth;
         CGFloat maxScaleH = b.size.height / 460.0;
         effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
         if ((b.size.width / MAX(effScale, 0.01)) > maxSafeLogicalW) {
             effScale = b.size.width / maxSafeLogicalW;
         }
-        if (effScale < 0.24) effScale = 0.24;
+        if (effScale < 0.20) effScale = 0.20;
 
-        CGFloat logicalW = round(b.size.width / effScale);
-        CGFloat logicalH = round(b.size.height / effScale);
+        CGFloat logicalW = MAX(minPhoneWidth, round(b.size.width / effScale));
+        effScale = b.size.width / logicalW;
+        CGFloat logicalH = MAX(320.0, round(b.size.height / effScale));
         logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+        zoomMult = 1.0;
         targetOrientation = UIInterfaceOrientationPortrait;
     }
 

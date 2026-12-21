@@ -32,6 +32,9 @@
 @property (nonatomic, strong) UIScrollView *appStripScroll;
 @property (nonatomic, assign) BOOL appStripVisible;
 
+// Persistent Top-Left Back Button (ALWAYS visible in Full-Screen Mode so driver can exit anytime in 1 tap!)
+@property (nonatomic, strong) UIButton *persistentBackBtn;
+
 // Minimal Translucent Bottom-Edge Wake Pill when HUD auto-hides after 5.0s
 @property (nonatomic, strong) UIButton *wakeHandlePill;
 
@@ -156,20 +159,32 @@ static NSString *CAFormatMovieClock(double seconds) {
     _durationLabel.text = @"LIVE";
     [_hudCard addSubview:_durationLabel];
 
-    _homeBtn      = [self makeCinemaBtn:@"⌂ Home" primary:NO accent:NO action:@selector(tapHome)];
-    _splitBtn     = [self makeCinemaBtn:@"◫ Chia 2" primary:NO accent:YES action:@selector(tapSplit)];
+    _homeBtn      = [self makeCinemaBtn:@"⌂ Xe" primary:NO accent:NO action:@selector(tapHome)];
+    _splitBtn     = [self makeCinemaBtn:@"◫ 2 Màn" primary:NO accent:YES action:@selector(tapSplit)];
     _appSwitchBtn = [self makeCinemaBtn:@"🎬 App" primary:NO accent:NO action:@selector(tapToggleAppStrip)];
     _prevBtn      = [self makeCinemaBtn:@"⏮" primary:NO accent:NO action:@selector(tapPrev)];
     _rew10Btn     = [self makeCinemaBtn:@"↺ 10s" primary:NO accent:NO action:@selector(tapRewind10)];
     _playPauseBtn = [self makeCinemaBtn:@"⏯" primary:YES accent:NO action:@selector(tapPlayPause)];
     _fwd10Btn     = [self makeCinemaBtn:@"10s ↻" primary:NO accent:NO action:@selector(tapForward10)];
     _nextBtn      = [self makeCinemaBtn:@"⏭" primary:NO accent:NO action:@selector(tapNext)];
-    _zoomBtn      = [self makeCinemaBtn:@"⛶ Khít" primary:NO accent:NO action:@selector(tapCycleZoom)];
-    _exitFullBtn  = [self makeCinemaBtn:@"↙ Thu" primary:NO accent:NO action:@selector(tapExitFull)];
+    _exitFullBtn  = [self makeCinemaBtn:@"← Trở về" primary:NO accent:YES action:@selector(tapExitFull)];
 
-    for (UIButton *b in @[_homeBtn, _splitBtn, _appSwitchBtn, _prevBtn, _rew10Btn, _playPauseBtn, _fwd10Btn, _nextBtn, _zoomBtn, _exitFullBtn]) {
+    for (UIButton *b in @[_exitFullBtn, _splitBtn, _appSwitchBtn, _prevBtn, _rew10Btn, _playPauseBtn, _fwd10Btn, _nextBtn, _homeBtn]) {
         [_hudCard addSubview:b];
     }
+
+    // Persistent Top-Left "← Trở về" Pill — NEVER disappears even after bottom movie controls auto-hide!
+    _persistentBackBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_persistentBackBtn setTitle:@"← Trở về" forState:UIControlStateNormal];
+    [_persistentBackBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _persistentBackBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightHeavy];
+    _persistentBackBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.14 alpha:0.88];
+    _persistentBackBtn.layer.cornerRadius = 14.0;
+    _persistentBackBtn.layer.borderWidth = 1.2;
+    _persistentBackBtn.layer.borderColor = [UIColor colorWithRed:0.35 green:0.96 blue:0.70 alpha:0.85].CGColor;
+    _persistentBackBtn.exclusiveTouch = YES;
+    [_persistentBackBtn addTarget:self action:@selector(tapExitFull) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_persistentBackBtn];
 
     // Floating Movie / Sport App Switcher Strip
     _appStripCard = [[UIView alloc] initWithFrame:CGRectZero];
@@ -352,8 +367,10 @@ static NSString *CAFormatMovieClock(double seconds) {
     self.hudExpanded = YES;
     self.wakeHandlePill.hidden = YES;
     self.hudCard.hidden = NO;
+    self.persistentBackBtn.hidden = NO;
     [UIView animateWithDuration:0.18 animations:^{
         self.hudCard.alpha = 1.0;
+        self.persistentBackBtn.alpha = 0.96;
         if (self.appStripVisible) self.appStripCard.alpha = 1.0;
     }];
     self.autoHideTimer = [NSTimer scheduledTimerWithTimeInterval:(self.appStripVisible ? 8.0 : 5.0)
@@ -378,9 +395,11 @@ static NSString *CAFormatMovieClock(double seconds) {
     self.appStripVisible = NO;
     self.wakeHandlePill.hidden = NO;
     self.wakeHandlePill.alpha = 0.72;
+    self.persistentBackBtn.hidden = NO;
     void (^hideBlock)(void) = ^{
         self.hudCard.alpha = 0.0;
         self.appStripCard.alpha = 0.0;
+        self.persistentBackBtn.alpha = 0.76;
     };
     void (^doneBlock)(BOOL) = ^(__unused BOOL finished) {
         if (!self.hudExpanded) {
@@ -402,42 +421,49 @@ static NSString *CAFormatMovieClock(double seconds) {
     CGFloat H = bounds.size.height;
     if (W < 180.0 || H < 120.0) return;
 
-    CGFloat barW = MIN(W - 14.0, 624.0);
-    CGFloat barH = 72.0;
+    // Top-left persistent Back button (always reachable inside VF8's 437x322 visible area!)
+    self.persistentBackBtn.frame = CGRectMake(8.0, 7.0, 82.0, 28.0);
+
+    CGFloat barW = MIN(W - 10.0, 560.0);
+    CGFloat barH = (H < 360.0) ? 62.0 : 70.0;
     CGFloat barX = round((W - barW) * 0.5);
-    CGFloat barY = H - barH - 5.0;
+    CGFloat barY = H - barH - 4.0;
     self.hudCard.frame = CGRectMake(barX, barY, barW, barH);
 
     // Row 1: [Icon][Title]   [01:24] [=======O=======] [04:52]
-    CGFloat titleW = MIN(156.0, floor(barW * 0.26));
-    self.appIconView.frame = CGRectMake(10.0, 8.0, 18.0, 18.0);
-    self.titleLabel.frame = CGRectMake(33.0, 7.0, MAX(54.0, titleW - 26.0), 20.0);
+    CGFloat titleW = MIN(132.0, floor(barW * 0.25));
+    self.appIconView.frame = CGRectMake(8.0, 6.0, 17.0, 17.0);
+    self.titleLabel.frame = CGRectMake(29.0, 5.0, MAX(44.0, titleW - 22.0), 19.0);
 
-    CGFloat timeW = 44.0;
-    CGFloat sliderX = 12.0 + titleW + timeW + 4.0;
-    CGFloat sliderW = MAX(80.0, barW - sliderX - timeW - 14.0);
-    self.elapsedLabel.frame = CGRectMake(10.0 + titleW, 7.0, timeW, 20.0);
-    self.scrubberSlider.frame = CGRectMake(sliderX, 3.0, sliderW, 28.0);
-    self.durationLabel.frame = CGRectMake(CGRectGetMaxX(self.scrubberSlider.frame) + 4.0, 7.0, timeW, 20.0);
+    CGFloat timeW = 40.0;
+    CGFloat sliderX = 10.0 + titleW + timeW + 3.0;
+    CGFloat sliderW = MAX(68.0, barW - sliderX - timeW - 10.0);
+    self.elapsedLabel.frame = CGRectMake(8.0 + titleW, 5.0, timeW, 19.0);
+    self.scrubberSlider.frame = CGRectMake(sliderX, 2.0, sliderW, 25.0);
+    self.durationLabel.frame = CGRectMake(CGRectGetMaxX(self.scrubberSlider.frame) + 3.0, 5.0, timeW, 19.0);
 
-    // Row 2: 10 proportional theater buttons across barW
+    // Row 2: 9 proportional theater buttons across barW (fits cleanly even on 427pt-wide VF8!)
     NSArray<UIButton *> *btns = @[
-        self.homeBtn, self.splitBtn, self.appSwitchBtn,
+        self.exitFullBtn, self.splitBtn, self.appSwitchBtn,
         self.prevBtn, self.rew10Btn, self.playPauseBtn, self.fwd10Btn, self.nextBtn,
-        self.zoomBtn, self.exitFullBtn
+        self.homeBtn
     ];
-    CGFloat weights[10] = { 1.00, 1.18, 1.12, 0.74, 1.02, 1.12, 1.02, 0.74, 1.16, 1.00 };
+    CGFloat weights[9] = { 1.32, 1.16, 1.06, 0.70, 0.98, 1.10, 0.98, 0.70, 0.92 };
     CGFloat totalWeight = 0.0;
-    for (int i = 0; i < 10; i++) totalWeight += weights[i];
+    for (int i = 0; i < 9; i++) totalWeight += weights[i];
 
-    CGFloat gap = 4.0;
-    CGFloat availBtnW = barW - 16.0 - gap * 9.0;
-    CGFloat bx = 8.0;
-    CGFloat by = 34.0;
-    CGFloat bh = 32.0;
-    for (int i = 0; i < 10; i++) {
-        CGFloat bw = (i == 9) ? MAX(34.0, (barW - 8.0 - bx)) : floor(availBtnW * (weights[i] / totalWeight));
+    CGFloat gap = (barW < 460.0) ? 3.0 : 4.0;
+    CGFloat availBtnW = barW - 12.0 - gap * 8.0;
+    CGFloat bx = 6.0;
+    CGFloat by = (barH < 66.0) ? 29.0 : 33.0;
+    CGFloat bh = (barH < 66.0) ? 28.0 : 31.0;
+    CGFloat btnFont = (barW < 460.0) ? 10.0 : 11.0;
+    for (int i = 0; i < 9; i++) {
+        CGFloat bw = (i == 8) ? MAX(30.0, (barW - 6.0 - bx)) : floor(availBtnW * (weights[i] / totalWeight));
         btns[i].frame = CGRectMake(bx, by, bw, bh);
+        if (btns[i] != self.playPauseBtn) {
+            btns[i].titleLabel.font = [UIFont systemFontOfSize:btnFont weight:UIFontWeightBold];
+        }
         bx += bw + gap;
     }
 

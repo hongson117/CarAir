@@ -142,16 +142,19 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
     if (canMigrate && (![dict[@"migratedMultiMapV210"] boolValue] ||
                        ![dict[@"migratedCoolLifecycleV220"] boolValue] ||
-                       ![dict[@"migratedCinemaV230"] boolValue])) {
+                       ![dict[@"migratedCinemaV230"] boolValue] ||
+                       ![dict[@"migratedManualFullV231"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
         mut[@"migratedMultiMapV210"] = @YES;
         mut[@"migratedCleanVF8V205"] = @YES;
         mut[@"migratedCoolLifecycleV220"] = @YES;
         mut[@"migratedCinemaV230"] = @YES;
+        mut[@"migratedManualFullV231"] = @YES;
         mut[@"showDiagnosticHUD"] = @NO;
         mut[@"wazeKeepAliveBackground"] = @NO;
+        mut[@"autoCinemaFullscreenSingleApp"] = @NO;
+        mut[@"defaultCinemaZoomMode"] = @0;
         if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
-        if (mut[@"autoCinemaFullscreenSingleApp"] == nil) mut[@"autoCinemaFullscreenSingleApp"] = @YES;
         if (mut[@"preferredCinemaBundleID"] == nil) mut[@"preferredCinemaBundleID"] = @"com.google.ios.youtube";
         if (mut[@"bubbleDisplayMode"] == nil) {
             BOOL wasEnabled = (mut[@"wazeBubbleEnabled"] != nil) ? [mut[@"wazeBubbleEnabled"] boolValue] : YES;
@@ -291,7 +294,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         ? prefCinema : @"com.google.ios.youtube";
 
     NSNumber *autoCin = dict[@"autoCinemaFullscreenSingleApp"];
-    self.autoCinemaFullscreenSingleApp = (autoCin != nil) ? autoCin.boolValue : YES;
+    self.autoCinemaFullscreenSingleApp = (autoCin != nil) ? autoCin.boolValue : NO;
 
     NSNumber *cinZoom = dict[@"defaultCinemaZoomMode"];
     NSInteger zm = (cinZoom != nil) ? cinZoom.integerValue : 0;

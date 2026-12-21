@@ -64,7 +64,8 @@
 
 - (void)closeOtherRunningNavigationAppsExcept:(NSString *)activeMapBid {
     if (!activeMapBid.length || [CAPrefs shared].wazeKeepAliveBackground) return;
-    NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps"];
+    // Only auto-close heavy third-party map apps (NEVER kill com.apple.Maps because CarPlay.app runs it natively!)
+    NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps"];
     for (NSString *otherMap in knownMaps) {
         if (![otherMap isEqualToString:activeMapBid] &&
             ![self isBundleIDCurrentlyVisible:otherMap] &&
@@ -438,7 +439,7 @@
     self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
 
     self.cinemaControlBar.hidden = !active;
-    self.enterCinemaPillButton.hidden = (self.mode != CAWorkspaceModeSingleApp) || active;
+    self.enterCinemaPillButton.hidden = YES;
 
     if (active) {
         [self.cinemaControlBar updateActiveBundleID:self.activeSingleBundleID zoomMode:self.cinemaZoomMode];
@@ -447,8 +448,6 @@
         if (self.activeSingleBundleID.length) {
             [[CAIPCBridge shared] sendKeyboardCommand:@"MC_QUERY" toBundleID:self.activeSingleBundleID];
         }
-    } else if (self.mode == CAWorkspaceModeSingleApp) {
-        [self.view bringSubviewToFront:self.enterCinemaPillButton];
     }
 
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
@@ -736,7 +735,7 @@
     self.rightPane.hidden = YES;
     self.dividerTouchBar.hidden = YES;
     self.cinemaControlBar.hidden = !wantCinema;
-    self.enterCinemaPillButton.hidden = wantCinema;
+    self.enterCinemaPillButton.hidden = YES;
 
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
