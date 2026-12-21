@@ -25,6 +25,7 @@ extern NSString * const kCAPrefsChangedNotification;
 
 // Navigation Map & Floating Speed Bubble (Supports Waze, Google Maps, Apple Maps, Vietmap, etc.)
 @property (nonatomic, copy, readonly) NSString *preferredMapBundleID;
+@property (nonatomic, readonly) NSInteger bubbleDisplayMode; // 0 = Off, 1 = Auto (1-pane show, 2-pane hide), 2 = Always
 @property (nonatomic, readonly) BOOL wazeBubbleEnabled;
 @property (nonatomic, readonly) NSInteger wazeBubbleStyle; // 0 = Horizontal, 1 = Vertical (Dock)
 @property (nonatomic, readonly) CGFloat wazeBubbleScale;   // 0.85, 1.0, 1.15
@@ -47,6 +48,10 @@ extern NSString * const kCAPrefsChangedNotification;
 - (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged;
 - (void)selectPreferredMapBundleID:(NSString *)mapBundleID;
 - (void)saveLastActiveSplitLeft:(NSString *)leftBid right:(NSString *)rightBid;
+- (BOOL)shouldShowBubbleForOverlayVisible:(BOOL)overlayVisible
+                            workspaceMode:(NSInteger)mode
+                           singleBundleID:(NSString *)singleBid;
+- (void)saveBubbleNormalizedPositionX:(CGFloat)nx y:(CGFloat)ny;
 - (void)updateValue:(id)value forKey:(NSString *)key;
 - (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose;
 

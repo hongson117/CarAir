@@ -105,9 +105,60 @@
     if (self.bundleID.length) {
         self.crashRecoveryCount = 0;
         NSString *bid = self.bundleID;
+        [[CAAppLauncher shared] clearUserClosedFlagForBundleID:bid];
         [self teardownHostedSceneAndRestore:NO];
         [self loadAppWithBundleID:bid];
     }
+}
+
+- (void)showClosedPlaceholderForBundleID:(NSString *)bundleID {
+    NSString *bid = bundleID ?: self.bundleID;
+    [self teardownHostedSceneAndRestore:NO];
+    self.bundleID = bid;
+    [self.spinner stopAnimating];
+    NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:bid];
+    self.iconView.image = [[CAAppLauncher shared] iconForBundleID:bid];
+    self.statusLabel.text = [NSString stringWithFormat:@"%@ đã tắt", appName];
+    self.retryButton.hidden = NO;
+    self.placeholderOverlay.hidden = NO;
+    self.placeholderOverlay.alpha = 1.0;
+}
+
+- (void)refreshPresenterAfterScreenReturn {
+    if (self.hidden || !self.bundleID.length) return;
+    if ([[CAAppLauncher shared] wasAppRecentlyClosedByUser:self.bundleID]) return;
+
+    if (!self.hostedScene || !self.hostedScene.isValid) {
+        NSString *bid = self.bundleID;
+        self.bundleID = nil;
+        [self loadAppWithBundleID:bid];
+        return;
+    }
+
+    if (!self.presenter || self.presenter.isInvalidated) {
+        FBScene *sc = self.hostedScene;
+        [self attachToScene:sc];
+        return;
+    }
+
+    if (!self.presenter.isActive) {
+        @try { [self.presenter activate]; } @catch (__unused NSException *e) {}
+    }
+    @try {
+        [self.presenter modifyPresentationContext:^(UIMutableScenePresentationContext *ctx) {
+            if ([ctx respondsToSelector:@selector(setAppearanceStyle:)]) {
+                [ctx setAppearanceStyle:2];
+            }
+        }];
+    } @catch (__unused NSException *e) {}
+
+    [self refreshSceneGeometryForce:YES];
+    if (self.presentationView) {
+        [self.presentationView setNeedsLayout];
+        [self.presentationView layoutIfNeeded];
+    }
+    CALogInfo(@"SCENE", @"Refreshed presenter after CarPlay screen return for %@ (%@)",
+              self.bundleID, self.hostedScene.identifier);
 }
 
 - (void)loadAppWithBundleID:(NSString *)bundleID {
@@ -241,20 +292,22 @@
         [self teardownHostedSceneAndRestore:NO];
         self.bundleID = deadBid;
         NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:deadBid];
+        BOOL userClosed = [[CAAppLauncher shared] wasAppRecentlyClosedByUser:deadBid];
+        BOOL isMapApp = [CAPrefs isNavigationBundleID:deadBid];
 
-        if (self.crashRecoveryCount < 2) {
+        // Normal open/close behavior: NEVER force-relaunch map apps (Waze / Google Maps) or user-closed apps!
+        if (!userClosed && !isMapApp && self.crashRecoveryCount < 1) {
             self.crashRecoveryCount++;
-            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted FBScene invalidated for %@ — auto-recovering (%lu/2)...",
-                      deadBid, (unsigned long)self.crashRecoveryCount);
+            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted media FBScene invalidated for %@ — auto-recovering once...", deadBid);
             self.placeholderOverlay.hidden = NO;
             self.placeholderOverlay.alpha = 1.0;
             self.retryButton.hidden = YES;
-            self.statusLabel.text = [NSString stringWithFormat:@"%@ vừa thoát, đang tự mở lại...", appName];
+            self.statusLabel.text = [NSString stringWithFormat:@"%@ vừa thoát, đang mở lại...", appName];
             [self.spinner startAnimating];
 
             NSUInteger gen = ++self.loadGeneration;
             __weak typeof(self) weakSelf = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.90 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (!strongSelf || strongSelf.loadGeneration != gen || strongSelf.hidden) return;
                 NSString *relaunchBid = strongSelf.bundleID;
@@ -262,7 +315,8 @@
                 [strongSelf loadAppWithBundleID:relaunchBid];
             });
         } else {
-            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted FBScene invalidated 3x within 30s for %@ — waiting for manual retry.", deadBid);
+            CALogInfo(@"SCENE", @"Hosted FBScene ended for %@ (userClosed=%d, isMap=%d) — staying closed until user taps reopen.",
+                      deadBid, userClosed, isMapApp);
             [self.spinner stopAnimating];
             self.placeholderOverlay.hidden = NO;
             self.placeholderOverlay.alpha = 1.0;

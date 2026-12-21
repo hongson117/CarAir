@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <CoreLocation/CoreLocation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -23,6 +25,16 @@ static int gClientKBSock = -1;
 static uint16_t gClientKBPort = 0;
 static dispatch_queue_t gClientKBQueue = nil;
 static dispatch_source_t gClientKBSource = nil;
+
+// VinFast VF8 360° / Reverse Camera Media Playback Auto-Resume State (Supports YouTube HAMPlayer + AVPlayer)
+static NSHashTable<AVPlayer *> *gTrackedAVPlayers = nil;
+static NSHashTable<AVSampleBufferRenderSynchronizer *> *gTrackedRenderSyncs = nil;
+static BOOL gClientMediaActivelyPlaying = NO;
+static NSTimeInterval gLastClientMediaPlayingAt = 0;
+static NSTimeInterval gLastExternalPauseTransitionAt = 0;
+static NSTimeInterval gLastUserTouchInClientAt = 0;
+static BOOL gArmedCarCameraMediaResume = NO;
+static NSTimeInterval gArmedCarCameraAt = 0;
 
 static void CAEnsureClientUDPSocket(void) {
     static dispatch_once_t onceToken;
@@ -214,7 +226,175 @@ static void CANotifyResponderTextChanged(UIResponder *r, NSString *bundleID) {
     CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_TEXT|%@|%@", bundleID, curTxt]);
 }
 
+#pragma mark - Media Playback Tracking & Auto-Resume After Car 360° Camera (YouTube HAMPlayer & AVPlayer)
+
+static void CAEnsureMediaTrackingTables(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gTrackedAVPlayers = [NSHashTable weakObjectsHashTable];
+        gTrackedRenderSyncs = [NSHashTable weakObjectsHashTable];
+    });
+}
+
+static void CANoteMediaPlaybackRateChanged(float newRate) {
+    if (gIsNavigationApp) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (newRate > 0.05f) {
+        gClientMediaActivelyPlaying = YES;
+        gLastClientMediaPlayingAt = now;
+    } else {
+        if (gClientMediaActivelyPlaying) {
+            gClientMediaActivelyPlaying = NO;
+            // Distinguish external CarPlay/Camera pause (no user touch inside app) vs manual user pause tap!
+            if ((now - gLastUserTouchInClientAt) > 1.25) {
+                gLastExternalPauseTransitionAt = now;
+            } else {
+                gArmedCarCameraMediaResume = NO;
+            }
+        }
+    }
+}
+
+static BOOL CAClientIsMediaPlayingNow(void) {
+    if (gIsNavigationApp) return NO;
+    CAEnsureMediaTrackingTables();
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        if (p && p.rate > 0.05f) return YES;
+    }
+    for (AVSampleBufferRenderSynchronizer *sync in gTrackedRenderSyncs) {
+        if (sync && sync.rate > 0.05f) return YES;
+    }
+    NSDictionary *np = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    NSNumber *npRate = np ? np[MPNowPlayingInfoPropertyPlaybackRate] : nil;
+    if ([npRate isKindOfClass:[NSNumber class]] && npRate.doubleValue > 0.05) {
+        return YES;
+    }
+    return NO;
+}
+
+static void CAFlushFailedSampleBufferLayersInLayer(CALayer *layer) {
+    if (!layer) return;
+    if ([layer isKindOfClass:[AVSampleBufferDisplayLayer class]]) {
+        AVSampleBufferDisplayLayer *sbdl = (AVSampleBufferDisplayLayer *)layer;
+        if (sbdl.status == AVQueuedSampleBufferRenderingStatusFailed) {
+            [sbdl flush];
+            CALogWarn(@"AUDIO", @"[VF8-RESUME] Flushed failed AVSampleBufferDisplayLayer so video frames resume cleanly.");
+        }
+    }
+    for (CALayer *sub in [layer.sublayers copy]) {
+        CAFlushFailedSampleBufferLayersInLayer(sub);
+    }
+}
+
+static void CAFlushAnyFailedVideoDisplayLayers(void) {
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                CAFlushFailedSampleBufferLayersInLayer(w.layer);
+            }
+        }
+    }
+}
+
+static void CAResumeClientMediaIfArmed(NSString *bundleID, NSString *triggerTag) {
+    if (gIsNavigationApp || !gArmedCarCameraMediaResume) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if ((now - gArmedCarCameraAt) > 180.0) {
+        gArmedCarCameraMediaResume = NO;
+        return;
+    }
+    if (CAClientIsMediaPlayingNow()) {
+        gArmedCarCameraMediaResume = NO;
+        gClientMediaActivelyPlaying = YES;
+        gLastClientMediaPlayingAt = now;
+        CALogInfo(@"AUDIO", @"[VF8-RESUME] %@ already resumed playback (%@).", bundleID, triggerTag);
+        return;
+    }
+
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    CAFlushAnyFailedVideoDisplayLayers();
+
+    BOOL invokedRemoteCmd = NO;
+    MPRemoteCommand *playCmd = [MPRemoteCommandCenter sharedCommandCenter].playCommand;
+    if (playCmd && playCmd.isEnabled) {
+        Class evtCls = NSClassFromString(@"MPRemoteCommandEvent");
+        SEL evtSel = NSSelectorFromString(@"eventWithCommand:mediaRemoteType:options:");
+        SEL invSel = NSSelectorFromString(@"invokeCommandWithEvent:completion:");
+        if (evtCls && [evtCls respondsToSelector:evtSel] && [playCmd respondsToSelector:invSel]) {
+            @try {
+                id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, playCmd, 0 /* kMRPlay */, @{});
+                if (evt) {
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(playCmd, invSel, evt, ^(__unused id statuses) {});
+                    invokedRemoteCmd = YES;
+                }
+            } @catch (__unused NSException *e) {}
+        }
+    }
+
+    CAEnsureMediaTrackingTables();
+    BOOL nudgedAVPlayer = NO;
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        if (p && p.currentItem && p.rate < 0.05f) {
+            [p play];
+            nudgedAVPlayer = YES;
+        }
+    }
+
+    // If YouTube's HAMPlayer render synchronizer is still at rate 0 after MPRemoteCommandCenter dispatch, nudge it
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (CAClientIsMediaPlayingNow()) {
+            gArmedCarCameraMediaResume = NO;
+            gClientMediaActivelyPlaying = YES;
+            return;
+        }
+        if (!gArmedCarCameraMediaResume) return;
+        for (AVSampleBufferRenderSynchronizer *sync in gTrackedRenderSyncs) {
+            if (sync && sync.rate < 0.05f) {
+                @try { [sync setRate:1.0f]; } @catch (__unused NSException *e) {}
+            }
+        }
+        if (CAClientIsMediaPlayingNow()) {
+            gArmedCarCameraMediaResume = NO;
+            gClientMediaActivelyPlaying = YES;
+        }
+    });
+
+    CALogInfo(@"AUDIO", @"[VF8-RESUME] Triggered media auto-resume in %@ (%@): mpPlayCmd=%d avPlayer=%d",
+              bundleID, triggerTag, invokedRemoteCmd, nudgedAVPlayer);
+}
+
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
+    if ([pkt isEqualToString:@"MEDIA_CAR_BORROW"]) {
+        if (gIsNavigationApp) return;
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        BOOL playingNow = CAClientIsMediaPlayingNow() || gClientMediaActivelyPlaying;
+        BOOL pausedMomentsAgoByCar = (!playingNow &&
+                                      (now - gLastExternalPauseTransitionAt) <= 4.0 &&
+                                      (now - gLastUserTouchInClientAt) > 1.25);
+        if (playingNow || pausedMomentsAgoByCar) {
+            gArmedCarCameraMediaResume = YES;
+            gArmedCarCameraAt = now;
+            CASendUDPToSpringBoard([NSString stringWithFormat:@"MEDIA_WAS_PLAYING|%@", bundleID]);
+            CALogInfo(@"AUDIO", @"[VF8-CAMERA] Armed auto-resume in %@ on car camera open (playingNow=%d, pausedMomentsAgo=%d)",
+                      bundleID, playingNow, pausedMomentsAgoByCar);
+        }
+        return;
+    }
+    if ([pkt isEqualToString:@"MEDIA_CAR_RETURN"]) {
+        if (gIsNavigationApp) return;
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        // Catch case where camera opened & closed quickly or external pause arrived slightly after MEDIA_CAR_BORROW
+        if (!gArmedCarCameraMediaResume &&
+            !CAClientIsMediaPlayingNow() &&
+            (now - gLastExternalPauseTransitionAt) <= 65.0 &&
+            gLastExternalPauseTransitionAt > gLastUserTouchInClientAt) {
+            gArmedCarCameraMediaResume = YES;
+            gArmedCarCameraAt = now;
+        }
+        CAResumeClientMediaIfArmed(bundleID, @"MEDIA_CAR_RETURN");
+        return;
+    }
+
     UIResponder *r = CACurrentKeyInputFirstResponder();
     if ([pkt isEqualToString:@"BLUR"]) {
         if (r) [r resignFirstResponder];
@@ -702,6 +882,18 @@ static void CAInstallWazeModCompatibleHooks(void) {
     return orig;
 }
 
+- (void)sendEvent:(UIEvent *)event {
+    if (!gIsNavigationApp && event.type == UIEventTypeTouches) {
+        for (UITouch *t in event.allTouches) {
+            if (t.phase == UITouchPhaseBegan || t.phase == UITouchPhaseEnded) {
+                gLastUserTouchInClientAt = [[NSDate date] timeIntervalSince1970];
+                break;
+            }
+        }
+    }
+    %orig;
+}
+
 %end
 
 %hook UIScene
@@ -757,6 +949,63 @@ static void CAInstallWazeModCompatibleHooks(void) {
         return NO;
     }
     return %orig;
+}
+
+- (void)play {
+    if (!gIsNavigationApp) {
+        CAEnsureMediaTrackingTables();
+        [gTrackedAVPlayers addObject:self];
+        CANoteMediaPlaybackRateChanged(1.0f);
+    }
+    %orig;
+}
+
+- (void)playImmediatelyAtRate:(float)rate {
+    if (!gIsNavigationApp) {
+        CAEnsureMediaTrackingTables();
+        [gTrackedAVPlayers addObject:self];
+        CANoteMediaPlaybackRateChanged(rate);
+    }
+    %orig;
+}
+
+- (void)pause {
+    if (!gIsNavigationApp) {
+        CANoteMediaPlaybackRateChanged(0.0f);
+    }
+    %orig;
+}
+
+- (void)setRate:(float)rate {
+    if (!gIsNavigationApp) {
+        CAEnsureMediaTrackingTables();
+        [gTrackedAVPlayers addObject:self];
+        CANoteMediaPlaybackRateChanged(rate);
+    }
+    %orig;
+}
+
+%end
+
+// YouTube iOS uses Google's custom HAMPlayer built on AVSampleBufferRenderSynchronizer + AVSampleBufferDisplayLayer!
+%hook AVSampleBufferRenderSynchronizer
+
+- (void)setRate:(float)rate {
+    if (!gIsNavigationApp) {
+        CAEnsureMediaTrackingTables();
+        [gTrackedRenderSyncs addObject:self];
+        CANoteMediaPlaybackRateChanged(rate);
+    }
+    %orig;
+}
+
+- (void)setRate:(float)rate time:(CMTime)time {
+    if (!gIsNavigationApp) {
+        CAEnsureMediaTrackingTables();
+        [gTrackedRenderSyncs addObject:self];
+        CANoteMediaPlaybackRateChanged(rate);
+    }
+    %orig;
 }
 
 %end
@@ -1095,12 +1344,39 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.1.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.2.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
         CAStartClientKeyboardBridge(bundleID);
+
+        if (!gIsNavigationApp) {
+            [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+                                                              object:nil
+                                                               queue:[NSOperationQueue mainQueue]
+                                                          usingBlock:^(NSNotification *note) {
+                NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+                NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+                if (type == AVAudioSessionInterruptionTypeBegan) {
+                    BOOL wasPlaying = CAClientIsMediaPlayingNow() ||
+                                      gClientMediaActivelyPlaying ||
+                                      ((now - gLastClientMediaPlayingAt) <= 3.0 && (now - gLastUserTouchInClientAt) > 1.25);
+                    if (wasPlaying) {
+                        gArmedCarCameraMediaResume = YES;
+                        gArmedCarCameraAt = now;
+                        CASendUDPToSpringBoard([NSString stringWithFormat:@"MEDIA_WAS_PLAYING|%@", bundleID]);
+                        CALogInfo(@"AUDIO", @"[VF8-CAMERA] AVAudioSession interruption began while %@ was playing — armed auto-resume.", bundleID);
+                    }
+                } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                    if (gArmedCarCameraMediaResume) {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            CAResumeClientMediaIfArmed(bundleID, @"AVAudioSessionInterruptionEnded");
+                        });
+                    }
+                }
+            }];
+        }
 
         [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification
                                                           object:nil

@@ -64,7 +64,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, copy) NSString *mountedCarDisplayKey;
 @property (nonatomic, strong) UIWindow *carRootWindow;
 @property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
-@property (nonatomic, strong) UILabel *hudLabel;
 @property (nonatomic, copy) NSString *activeKeepAliveMapBid;
 
 // Off-screen holder window at (-3000, -3000) for USB PC Head-Unit streaming when no car is attached
@@ -78,8 +77,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 // Boot Crash-Loop Safeguard Flag
 @property (nonatomic, assign) BOOL bootAutoOpenSuppressed;
 
-// Wireless CarPlay Wi-Fi Drop Grace & Auto-Resume Snapshot
+// Wireless CarPlay Wi-Fi Drop Grace, VF8 360 Camera Screen-Return & Media Auto-Resume Snapshot
 @property (nonatomic, strong) NSTimer *wirelessGraceTimer;
+@property (nonatomic, assign) BOOL carScreenTemporarilyUnavailable;
+@property (nonatomic, assign) NSTimeInterval carScreenUnavailableSince;
+@property (nonatomic, assign) BOOL shouldAutoResumeMediaOnScreenReturn;
+@property (nonatomic, strong) NSMutableSet<NSString *> *mediaBundlesToResumeOnReturn;
 @property (nonatomic, assign) NSTimeInterval savedSnapshotAt;
 @property (nonatomic, assign) BOOL savedOverlayVisible;
 @property (nonatomic, assign) CAWorkspaceMode savedMode;
@@ -109,6 +112,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         _currentContentFrame = CGRectMake(58, 0, 742, 480);
         _currentFullScreenSize = CGSizeMake(800, 480);
         _savedPhoneBrightness = -1.0;
+        _mediaBundlesToResumeOnReturn = [NSMutableSet set];
     }
     return self;
 }
@@ -191,25 +195,39 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self sendUDPToCarPlayApp:pkt];
 }
 
+- (BOOL)shouldShowCarBubbleNow {
+    NSInteger wsMode = self.carWorkspace ? (NSInteger)self.carWorkspace.mode : 0;
+    NSString *singleBid = self.carWorkspace ? self.carWorkspace.activeSingleBundleID : nil;
+    return [[CAPrefs shared] shouldShowBubbleForOverlayVisible:self.overlayVisible
+                                                 workspaceMode:wsMode
+                                                singleBundleID:singleBid];
+}
+
 - (void)syncCarRootWindowVisibility {
-    if (!self.carRootWindow) return;
-    BOOL bubbleVis = [CAPrefs shared].enabled && [CAPrefs shared].wazeBubbleEnabled;
+    BOOL bubbleVis = [self shouldShowCarBubbleNow];
     if (self.carWorkspace && self.carWorkspace.view) {
         self.carWorkspace.view.hidden = !self.overlayVisible;
     }
     if (self.carWazeBubble) {
+        self.carWazeBubble.suppressedByWorkspaceMode = !bubbleVis;
         self.carWazeBubble.hidden = !bubbleVis;
-        [self.carRootWindow bringSubviewToFront:self.carWazeBubble];
+        if (bubbleVis && self.carRootWindow) {
+            [self.carRootWindow bringSubviewToFront:self.carWazeBubble];
+        }
     }
-    self.carRootWindow.hidden = !(self.overlayVisible || bubbleVis);
+    if (self.carRootWindow) {
+        self.carRootWindow.hidden = !(self.overlayVisible || bubbleVis);
+    }
+    if (![CADeskSimulatorManager shared].isPresentingSimulator) {
+        [[CAIPCBridge shared] setGPSFallbackActive:(self.isConnectedToExternalCarPlay && bubbleVis)];
+    }
 }
 
 - (void)handlePrefsChanged {
-    if (self.carWazeBubble) {
-        [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:YES];
-    }
     [self syncCarRootWindowVisibility];
-    [self updateDiagnosticHUD];
+    if (self.carWazeBubble && !self.carWazeBubble.hidden) {
+        [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
+    }
     [self syncMapBackgroundKeepAlive];
     [self updateAutoDimPhoneState];
     if (![CAPrefs shared].enabled) {
@@ -567,10 +585,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
     }
 
-    [self updateDiagnosticHUD];
+    [self syncCarRootWindowVisibility];
     [self broadcastStateToCarPlayApp];
 
-    [[CAIPCBridge shared] setGPSFallbackActive:YES];
     if ([CAPrefs shared].wazeKeepAliveBackground) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self syncMapBackgroundKeepAlive];
@@ -578,30 +595,84 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
-- (void)updateDiagnosticHUD {
-    if (![CAPrefs shared].showDiagnosticHUD || !self.carWorkspace.view) {
-        self.hudLabel.hidden = YES;
-        return;
+- (void)sendMediaRemotePlayIfAvailable {
+    static Boolean (*sMRSendCommandFn)(unsigned int, CFDictionaryRef) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        sMRSendCommandFn = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
+    });
+    if (sMRSendCommandFn) {
+        Boolean sent = sMRSendCommandFn(0 /* kMRPlay */, NULL);
+        CALogInfo(@"CARPLAY", @"[VF8-CAMERA] Dispatched system MRMediaRemoteSendCommand(kMRPlay) -> sent=%d", (int)sent);
     }
-    if (!self.hudLabel) {
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, 310, 18)];
-        lbl.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
-        lbl.textColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.55 alpha:1.0];
-        lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightSemibold];
-        lbl.layer.cornerRadius = 5.0;
-        lbl.clipsToBounds = YES;
-        lbl.textAlignment = NSTextAlignmentCenter;
-        lbl.userInteractionEnabled = NO;
-        [self.carWorkspace.view addSubview:lbl];
-        self.hudLabel = lbl;
+}
+
+- (void)queryMediaRemotePlayingStateForCameraBorrow {
+    static void (*sMRGetStateFn)(dispatch_queue_t, void (^)(unsigned int)) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        sMRGetStateFn = (void (*)(dispatch_queue_t, void (^)(unsigned int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPlaybackState");
+    });
+    if (sMRGetStateFn) {
+        sMRGetStateFn(dispatch_get_main_queue(), ^(unsigned int state) {
+            // kMRPlaybackStatePlaying == 1
+            if (state == 1 && self.carScreenTemporarilyUnavailable) {
+                self.shouldAutoResumeMediaOnScreenReturn = YES;
+                CALogInfo(@"CARPLAY", @"[VF8-CAMERA] MediaRemote confirmed NowPlaying state=Playing at camera open.");
+            }
+        });
     }
-    self.hudLabel.hidden = NO;
-    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v2.1 %@ %.0fx%.0f | Scale %.0f%% ",
-                          self.isWirelessSession ? @"WIFI" : @"USB",
-                          self.currentContentFrame.size.width,
-                          self.currentContentFrame.size.height,
-                          [CAPrefs shared].contentScale * 100.0];
-    [self.carWorkspace.view bringSubviewToFront:self.hudLabel];
+}
+
+- (void)noteClientMediaWasPlayingBeforeBorrow:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    self.shouldAutoResumeMediaOnScreenReturn = YES;
+    [self.mediaBundlesToResumeOnReturn addObject:bundleID];
+    CALogInfo(@"CARPLAY", @"[VF8-CAMERA] Client %@ reported active video/audio playback prior to car camera borrow — armed auto-resume.", bundleID);
+}
+
+- (void)recoverPresentersAndMediaAfterCarCameraReturn {
+    if (!self.overlayVisible || !self.carWorkspace) return;
+
+    NSArray<NSString *> *visibleMedia = [self.carWorkspace currentlyVisibleMediaBundleIDs];
+    NSSet<NSString *> *explicitTargets = [self.mediaBundlesToResumeOnReturn copy];
+    BOOL mrNeedsPlay = self.shouldAutoResumeMediaOnScreenReturn;
+
+    self.shouldAutoResumeMediaOnScreenReturn = NO;
+    [self.mediaBundlesToResumeOnReturn removeAllObjects];
+
+    CALogInfo(@"CARPLAY", @"[VF8-CAMERA] CarPlay screen returned from car camera — refreshing scene presenters & resuming media (mrPlay=%d, visibleMedia=%@)",
+              mrNeedsPlay, [visibleMedia componentsJoinedByString:@","]);
+
+    [self.carWorkspace refreshHostedPresentersAfterScreenReturn];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.overlayVisible && self.carWorkspace && !self.carScreenTemporarilyUnavailable) {
+            [self.carWorkspace refreshHostedPresentersAfterScreenReturn];
+        }
+    });
+
+    NSMutableOrderedSet<NSString *> *allMediaTargets = [NSMutableOrderedSet orderedSetWithArray:(visibleMedia ?: @[])];
+    if (explicitTargets.count) {
+        [allMediaTargets addObjectsFromArray:explicitTargets.allObjects];
+    }
+    if (allMediaTargets.count == 0 && !mrNeedsPlay) return;
+
+    NSArray<NSNumber *> *delays = @[@(0.28), @(1.05), @(1.90)];
+    for (NSUInteger i = 0; i < delays.count; i++) {
+        NSTimeInterval d = [delays[i] doubleValue];
+        BOOL sendSystemMR = (i == 0 && mrNeedsPlay);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
+            if (sendSystemMR) {
+                [self sendMediaRemotePlayIfAvailable];
+            }
+            for (NSString *bid in allMediaTargets) {
+                [[CAIPCBridge shared] sendKeyboardCommand:@"MEDIA_CAR_RETURN" toBundleID:bid];
+            }
+        });
+    }
 }
 
 #pragma mark - Cross-Process IPC Actions from com.apple.CarPlayApp
@@ -611,11 +682,30 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                   dockRight:(BOOL)dockRight
                                    wireless:(BOOL)wireless
                                    screenID:(NSString *)screenID {
+    BOOL returningFromCamera = self.carScreenTemporarilyUnavailable;
+    self.carScreenTemporarilyUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
                                             wireless:wireless
                                             screenID:screenID];
+    if (returningFromCamera) {
+        [self recoverPresentersAndMediaAfterCarCameraReturn];
+    }
+}
+
+- (void)handleCarPlayScreenReturnWithContentFrame:(CGRect)contentFrame
+                                   fullScreenSize:(CGSize)fullSize
+                                        dockRight:(BOOL)dockRight
+                                         wireless:(BOOL)wireless
+                                         screenID:(NSString *)screenID {
+    self.carScreenTemporarilyUnavailable = NO;
+    [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
+                                      fullScreenSize:fullSize
+                                           dockRight:dockRight
+                                            wireless:wireless
+                                            screenID:screenID];
+    [self recoverPresentersAndMediaAfterCarCameraReturn];
 }
 
 - (void)handleCarPlayOpenBundleID:(NSString *)bundleID
@@ -816,9 +906,20 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleCarPlayScreenUnavailable {
     [self snapshotActiveSessionForWirelessResume];
+    self.carScreenTemporarilyUnavailable = YES;
+    self.carScreenUnavailableSince = [[NSDate date] timeIntervalSince1970];
+
+    if (self.overlayVisible && self.carWorkspace) {
+        [self queryMediaRemotePlayingStateForCameraBorrow];
+        NSArray<NSString *> *mediaBids = [self.carWorkspace currentlyVisibleMediaBundleIDs];
+        for (NSString *bid in mediaBids) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"MEDIA_CAR_BORROW" toBundleID:bid];
+        }
+    }
+
     if ([CAPrefs shared].wirelessAutoResume) {
         [self cancelWirelessGraceTimer];
-        CALogWarn(@"CARPLAY", @"CarPlay screen unavailable (wireless=%d) — holding scenes alive for 60s Wi-Fi reconnect grace...",
+        CALogWarn(@"CARPLAY", @"CarPlay screen unavailable (car camera / borrow, wireless=%d) — holding scenes & arming media resume for 60s grace...",
                   self.isWirelessSession);
         self.wirelessGraceTimer = [NSTimer scheduledTimerWithTimeInterval:60.0
                                                                    target:self
@@ -865,6 +966,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.isWirelessSession = NO;
     self.currentScreenID = nil;
     self.bootAutoOpenSuppressed = NO;
+    self.carScreenTemporarilyUnavailable = NO;
+    self.shouldAutoResumeMediaOnScreenReturn = NO;
+    [self.mediaBundlesToResumeOnReturn removeAllObjects];
 
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
         if (self.activeKeepAliveMapBid.length) {
@@ -888,11 +992,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.offscreenHeadUnitWindow.hidden = YES;
         self.offscreenHeadUnitWindow = nil;
     }
-    self.hudLabel = nil;
     [self broadcastStateToCarPlayApp];
 }
 
 - (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
+    [self syncCarRootWindowVisibility];
     [self syncMapBackgroundKeepAlive];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];

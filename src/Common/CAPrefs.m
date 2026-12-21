@@ -22,6 +22,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) BOOL carPlayFiveColumnGrid;
 
 @property (nonatomic, copy, readwrite) NSString *preferredMapBundleID;
+@property (nonatomic, readwrite) NSInteger bubbleDisplayMode;
 @property (nonatomic, readwrite) BOOL wazeBubbleEnabled;
 @property (nonatomic, readwrite) NSInteger wazeBubbleStyle;
 @property (nonatomic, readwrite) CGFloat wazeBubbleScale;
@@ -106,12 +107,19 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
-    if (canMigrate && ![dict[@"migratedMultiMapV210"] boolValue]) {
+    if (canMigrate && (![dict[@"migratedMultiMapV210"] boolValue] || ![dict[@"migratedCoolLifecycleV220"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
         mut[@"migratedMultiMapV210"] = @YES;
         mut[@"migratedCleanVF8V205"] = @YES;
-        if (mut[@"showDiagnosticHUD"] == nil) mut[@"showDiagnosticHUD"] = @NO;
+        mut[@"migratedCoolLifecycleV220"] = @YES;
+        mut[@"showDiagnosticHUD"] = @NO;
+        mut[@"wazeKeepAliveBackground"] = @NO;
         if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
+        if (mut[@"bubbleDisplayMode"] == nil) {
+            BOOL wasEnabled = (mut[@"wazeBubbleEnabled"] != nil) ? [mut[@"wazeBubbleEnabled"] boolValue] : YES;
+            mut[@"bubbleDisplayMode"] = wasEnabled ? @1 : @0;
+        }
+        mut[@"wazeBubbleEnabled"] = @([mut[@"bubbleDisplayMode"] integerValue] != 0);
 
         NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
         if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
@@ -163,8 +171,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *forcePhone = dict[@"forcePhoneModeForNavApps"];
     self.forcePhoneModeForNavApps = (forcePhone != nil) ? forcePhone.boolValue : YES;
 
-    NSNumber *hud = dict[@"showDiagnosticHUD"];
-    self.showDiagnosticHUD = (hud != nil) ? hud.boolValue : NO;
+    self.showDiagnosticHUD = NO;
 
     NSNumber *verb = dict[@"verboseLogging"];
     self.verboseLogging = (verb != nil) ? verb.boolValue : YES;
@@ -184,8 +191,18 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *fiveCol = dict[@"carPlayFiveColumnGrid"];
     self.carPlayFiveColumnGrid = (fiveCol != nil) ? fiveCol.boolValue : YES;
 
+    NSNumber *bMode = dict[@"bubbleDisplayMode"];
     NSNumber *wbEn = dict[@"wazeBubbleEnabled"];
-    self.wazeBubbleEnabled = (wbEn != nil) ? wbEn.boolValue : YES;
+    if (bMode != nil) {
+        NSInteger m = bMode.integerValue;
+        if (m < 0 || m > 2) m = 1;
+        self.bubbleDisplayMode = m;
+        self.wazeBubbleEnabled = (m != 0);
+    } else {
+        BOOL enVal = (wbEn != nil) ? wbEn.boolValue : YES;
+        self.wazeBubbleEnabled = enVal;
+        self.bubbleDisplayMode = enVal ? 1 : 0;
+    }
 
     NSNumber *wbStyle = dict[@"wazeBubbleStyle"];
     self.wazeBubbleStyle = (wbStyle != nil) ? wbStyle.integerValue : 0;
@@ -196,7 +213,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.wazeBubbleScale = bsc;
 
     NSNumber *wbKeep = dict[@"wazeKeepAliveBackground"];
-    self.wazeKeepAliveBackground = (wbKeep != nil) ? wbKeep.boolValue : YES;
+    self.wazeKeepAliveBackground = (wbKeep != nil) ? wbKeep.boolValue : NO;
 
     NSNumber *nx = dict[@"wazeBubbleNormX"];
     self.wazeBubbleNormX = (nx != nil) ? (CGFloat)nx.doubleValue : -1.0;
@@ -314,6 +331,34 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     [self updateValue:set.array forKey:@"bridgedBundleIDs"];
 }
 
+- (BOOL)shouldShowBubbleForOverlayVisible:(BOOL)overlayVisible
+                            workspaceMode:(NSInteger)mode
+                           singleBundleID:(__unused NSString *)singleBid {
+    if (!self.enabled || !self.wazeBubbleEnabled || self.bubbleDisplayMode == 0) {
+        return NO;
+    }
+    if (self.bubbleDisplayMode == 2) {
+        return YES;
+    }
+    // Default Smart Mode (bubbleDisplayMode == 1):
+    // - 2 panes open (Split-Screen, mode == 2): hide bubble automatically (apps already displayed!)
+    // - 1 pane open (Single-App, mode == 1) or CarPlay Home: show bubble!
+    if (overlayVisible && mode == 2) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)saveBubbleNormalizedPositionX:(CGFloat)nx y:(CGFloat)ny {
+    self.wazeBubbleNormX = nx;
+    self.wazeBubbleNormY = ny;
+    NSString *path = [CAPrefs prefsPath];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+    dict[@"wazeBubbleNormX"] = @(nx);
+    dict[@"wazeBubbleNormY"] = @(ny);
+    [dict writeToFile:path atomically:YES];
+}
+
 - (void)updateValue:(id)value forKey:(NSString *)key {
     if (!key.length) return;
     NSString *path = [CAPrefs prefsPath];
@@ -322,6 +367,11 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         dict[key] = value;
     } else {
         [dict removeObjectForKey:key];
+    }
+    if ([key isEqualToString:@"bubbleDisplayMode"] && value != nil) {
+        dict[@"wazeBubbleEnabled"] = @([value integerValue] != 0);
+    } else if ([key isEqualToString:@"wazeBubbleEnabled"] && value != nil) {
+        dict[@"bubbleDisplayMode"] = [value boolValue] ? @1 : @0;
     }
     if ([key isEqualToString:@"rightBundleID"] && [value isKindOfClass:[NSString class]] &&
         [CAPrefs isNavigationBundleID:value]) {

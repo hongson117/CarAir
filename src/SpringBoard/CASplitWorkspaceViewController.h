@@ -45,6 +45,9 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 - (void)updateOnCarKeyboardPreviewForBundleID:(NSString *)bundleID text:(NSString *)text;
 - (void)hideOnCarKeyboardForBundleID:(NSString *)bundleID;
 - (void)toggleManualOnCarKeyboard;
+- (void)refreshHostedPresentersAfterScreenReturn;
+- (NSArray<NSString *> *)currentlyVisibleMediaBundleIDs;
+- (void)closeMapOrRightAppFromUserAction;
 - (void)teardownAllHostedScenesAndRestore:(BOOL)restore;
 
 @end

@@ -244,21 +244,31 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Bong Bóng Nổi Tốc Độ &amp; Dẫn Đường Ngầm</string>
+			<string>Bong Bóng Nổi Tốc Độ &amp; Tối Ưu Nhiệt Độ</string>
 			<key>footerText</key>
-			<string>Hiển thị tốc độ GPS / Waze km/h, biển giới hạn tốc độ đỏ, hướng rẽ và cảnh báo camera nổi trên mọi màn hình. Chạm 1 lần vào bong bóng để mở nhanh Bản đồ ưu tiên (Waze hoặc Google Maps), chạm đúp để đổi Ngang ↔ Dọc.</string>
+			<string>Mặc định mở 1 cửa (ví dụ xem YouTube toàn màn) sẽ hiện bong bóng tốc độ siêu nhẹ; khi mở 2 cửa Chia đôi sẽ tự động ẩn bong bóng vì bản đồ đã hiển thị sẵn. Bạn cũng có thể bật/tắt bong bóng hoặc tắt hẳn Waze/Google Maps ngay trên màn xe bằng cách nhấn giữ nút ◫.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<string>PSSegmentCell</string>
 			<key>default</key>
-			<true/>
+			<integer>1</integer>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>
-			<string>wazeBubbleEnabled</string>
-			<key>label</key>
-			<string>Hiện bong bóng nổi tốc độ</string>
+			<string>bubbleDisplayMode</string>
+			<key>validTitles</key>
+			<array>
+				<string>Tắt hẳn</string>
+				<string>Tự động (1 cửa)</string>
+				<string>Luôn hiện</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -306,13 +316,21 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<true/>
+			<false/>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>
 			<string>wazeKeepAliveBackground</string>
 			<key>label</key>
-			<string>Giữ Bản đồ (Waze/Google Maps) luôn chạy ngầm</string>
+			<string>Ép Bản đồ luôn chạy ngầm (Tắt để máy mát &amp; mượt)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Tắt hẳn Waze &amp; Google Maps đang chạy ngầm</string>
+			<key>action</key>
+			<string>killBackgroundMapAppsNow</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -378,18 +396,6 @@
 			<string>autoDimPhoneOnCarPlay</string>
 			<key>label</key>
 			<string>Tự giảm sáng màn iPhone sau 10s khi lái</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<false/>
-			<key>defaults</key>
-			<string>com.carair.prefs</string>
-			<key>key</key>
-			<string>showDiagnosticHUD</string>
-			<key>label</key>
-			<string>Hiện thông số khung hình trên ô tô</string>
 		</dict>
 
 		<dict>

@@ -97,7 +97,7 @@ extern char **environ;
     [card addSubview:titleLbl];
 
     UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v2.1.0 • VF8 Ready";
+    badgeLbl.text = @"v2.2.0 • VF8 Cool";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
@@ -334,6 +334,20 @@ extern char **environ;
 
 - (void)testWirelessCarPlayViewport {
     notify_post("com.carair.wireless.sim.on");
+}
+
+- (void)killBackgroundMapAppsNow {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(49721);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        NSData *data = [@"KILL_MAPS" dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(fd, data.bytes, data.length, 0, (struct sockaddr *)&addr, sizeof(addr));
+        close(fd);
+    }
 }
 
 - (void)testWazeBubbleDemo {

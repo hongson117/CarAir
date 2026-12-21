@@ -47,6 +47,12 @@
                                                screenID:(NSString *)screenID;
 - (void)handleCarPlayHomeOrHide;
 - (void)handleCarPlayScreenUnavailable;
+- (void)handleCarPlayScreenReturnWithContentFrame:(CGRect)contentFrame
+                                   fullScreenSize:(CGSize)fullSize
+                                        dockRight:(BOOL)dockRight
+                                         wireless:(BOOL)wireless
+                                         screenID:(NSString *)screenID;
+- (void)noteClientMediaWasPlayingBeforeBorrow:(NSString *)bundleID;
 - (void)handleCarPlayDetach;
 
 // Cross-process On-Car Touch Keyboard handlers invoked from bridged client apps

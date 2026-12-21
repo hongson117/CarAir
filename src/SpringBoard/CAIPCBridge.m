@@ -1,5 +1,6 @@
 #import "CAIPCBridge.h"
 #import "CACarPlayManager.h"
+#import "CAAppLauncher.h"
 #import "CALogger.h"
 #import "CAPrefs.h"
 #include <arpa/inet.h>
@@ -69,6 +70,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
 @property (nonatomic, strong) CLLocationManager *locationManager;
 @property (nonatomic, assign) BOOL gpsActive;
 @property (nonatomic, assign) NSTimeInterval lastWazeHookPacketAt;
+@property (nonatomic, assign) NSTimeInterval lastGPSPublishAt;
 @property (nonatomic, assign) NSInteger lastLoggedLimit;
 @property (nonatomic, copy) NSString *lastLoggedAlert;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *clientKeyboardPorts;
@@ -245,6 +247,28 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         return;
     }
 
+    if ([msg isEqualToString:@"KILL_MAPS"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([CACarPlayManager shared].carWorkspace) {
+                [[CACarPlayManager shared].carWorkspace closeMapOrRightAppFromUserAction];
+            } else {
+                [[CAAppLauncher shared] closeAppCompletely:@"com.waze.iphone"];
+                [[CAAppLauncher shared] closeAppCompletely:@"com.google.Maps"];
+            }
+        });
+        return;
+    }
+
+    if ([msg hasPrefix:@"MEDIA_WAS_PLAYING|"]) {
+        NSString *bid = [msg substringFromIndex:18];
+        if (bid.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared] noteClientMediaWasPlayingBeforeBorrow:bid];
+            });
+        }
+        return;
+    }
+
     if ([msg hasPrefix:@"KB_"]) {
         [self handleClientKeyboardMessage:msg];
         return;
@@ -347,6 +371,15 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                                      dockRight:dr
                                                                       wireless:wl
                                                                       screenID:sid];
+            }
+        } else if ([cmd isEqualToString:@"CP_SCREEN_RETURN"]) {
+            CGRect cf = CGRectZero; CGSize fs = CGSizeZero; BOOL dr = NO, wl = NO; NSString *sid = @"";
+            if (CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid)) {
+                [[CACarPlayManager shared] handleCarPlayScreenReturnWithContentFrame:cf
+                                                                      fullScreenSize:fs
+                                                                           dockRight:dr
+                                                                            wireless:wl
+                                                                            screenID:sid];
             }
         } else if ([cmd isEqualToString:@"CP_OPEN"] && parts.count >= 2) {
             NSString *bid = parts[1];
@@ -774,15 +807,16 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
             if (!self.locationManager) {
                 CLLocationManager *lm = [[CLLocationManager alloc] init];
                 lm.delegate = self;
-                lm.desiredAccuracy = kCLLocationAccuracyBestForNavigation;
-                lm.distanceFilter = kCLDistanceFilterNone;
+                // Lightweight NearestTenMeters + 3m filter prevents 100Hz IMU sensor-fusion CPU heat in SpringBoard!
+                lm.desiredAccuracy = kCLLocationAccuracyNearestTenMeters;
+                lm.distanceFilter = 3.0;
                 self.locationManager = lm;
             }
             [self.locationManager startUpdatingLocation];
-            CALogInfo(@"WAZE", @"Started SpringBoard GPS speed fallback monitor while CarAir workspace is active.");
+            CALogInfo(@"WAZE", @"Started lightweight SpringBoard GPS speed fallback while Floating Bubble is visible.");
         } else {
             [self.locationManager stopUpdatingLocation];
-            CALogInfo(@"WAZE", @"Stopped SpringBoard GPS speed fallback monitor.");
+            CALogInfo(@"WAZE", @"Stopped SpringBoard GPS speed fallback (Bubble hidden / inactive -> 0%% GPS CPU).");
         }
     });
 }
@@ -791,8 +825,10 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
     CLLocation *loc = locations.lastObject;
     if (!loc) return;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    // Yield completely whenever Waze hook or HLP/1 packet arrived within last 4.5s
+    // Yield completely whenever Waze hook or HLP/1 packet arrived within last 4.5s, and throttle GPS fallback to <= 1Hz
     if ((now - self.lastWazeHookPacketAt) < 4.5) return;
+    if ((now - self.lastGPSPublishAt) < 0.95) return;
+    self.lastGPSPublishAt = now;
 
     NSInteger kmh = (loc.speed >= 0.0) ? (NSInteger)lround(loc.speed * 3.6) : 0;
     if (kmh == self.latestTelemetry.speedKmh && [self.latestTelemetry.sourceTag isEqualToString:@"gps"]) {

@@ -20,6 +20,7 @@ static dispatch_source_t gCPListenSource = nil;
 static struct sockaddr_in gSBAddr;
 static NSString *gLastSentAttachMetrics = nil;
 static NSTimeInterval gLastSentAttachTime = 0;
+static NSTimeInterval gLastDashboardConnectAt = 0;
 
 static void CASetSocketNonBlockingSafe(int fd) {
     if (fd < 0) return;
@@ -356,6 +357,7 @@ static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
     BOOL forceSend = ([reason isEqualToString:@"SBQuery"] ||
                       [reason isEqualToString:@"handleConnect"] ||
                       [reason isEqualToString:@"carPlayUIReady"] ||
+                      [reason isEqualToString:@"screenDidBecomeAvailable"] ||
                       [reason isEqualToString:@"prefsChanged"]);
     if (!forceSend && gLastSentAttachMetrics && [metrics isEqualToString:gLastSentAttachMetrics] &&
         (now - gLastSentAttachTime) < 1.0) {
@@ -364,7 +366,11 @@ static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
     gLastSentAttachMetrics = [metrics copy];
     gLastSentAttachTime = now;
     CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_ATTACH (%@): %@", reason, metrics);
-    CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", metrics]);
+    if ([reason isEqualToString:@"screenDidBecomeAvailable"]) {
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_SCREEN_RETURN|%@", metrics]);
+    } else {
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", metrics]);
+    }
 }
 
 static void CARequestOpenBridgedAppFromCarPlay(NSString *bundleID, DBDashboard *dash, NSString *source) {
@@ -419,12 +425,18 @@ static CRCarPlayAppDeclaration *CABuildSyntheticDeclaration(NSString *bundleID, 
     if (path.length && [decl respondsToSelector:@selector(setBundlePath:)]) {
         [decl setBundlePath:path];
     }
-    SEL mapsSel = NSSelectorFromString(@"setSupportsMaps:");
-    if ([decl respondsToSelector:mapsSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, mapsSel, YES);
-    }
-    if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
-        [decl setSupportsTemplates:NO];
+    if ([CAPrefs shared].forcePhoneModeForNavApps) {
+        if ([decl respondsToSelector:@selector(setSupportsTemplates:)]) {
+            [decl setSupportsTemplates:NO];
+        }
+        SEL dashNavSel = NSSelectorFromString(@"setSupportsDashboardNavigation:");
+        if ([decl respondsToSelector:dashNavSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, dashNavSel, NO);
+        }
+        SEL clusterNavSel = NSSelectorFromString(@"setSupportsInstrumentClusterNavigation:");
+        if ([decl respondsToSelector:clusterNavSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, clusterNavSel, NO);
+        }
     }
     return decl;
 }
@@ -694,13 +706,17 @@ static CRCarPlayAppDeclaration *CAEnsureBridgedDeclarationInCarPlay(CRCarPlayApp
     }
     if (!decl) {
         decl = CABuildSyntheticDeclaration(bundleID, path);
-    } else {
-        SEL mapsSel = NSSelectorFromString(@"setSupportsMaps:");
-        if ([decl respondsToSelector:mapsSel]) {
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, mapsSel, YES);
-        }
-        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:@selector(setSupportsTemplates:)]) {
+    } else if ([CAPrefs shared].forcePhoneModeForNavApps) {
+        if ([decl respondsToSelector:@selector(setSupportsTemplates:)]) {
             [decl setSupportsTemplates:NO];
+        }
+        SEL dashNavSel = NSSelectorFromString(@"setSupportsDashboardNavigation:");
+        if ([decl respondsToSelector:dashNavSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, dashNavSel, NO);
+        }
+        SEL clusterNavSel = NSSelectorFromString(@"setSupportsInstrumentClusterNavigation:");
+        if ([decl respondsToSelector:clusterNavSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, clusterNavSel, NO);
         }
     }
     return decl;
@@ -1028,6 +1044,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
     DBDashboard *dash = %orig;
     if (dash) {
         gCurrentDashboard = dash;
+        gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
         dispatch_async(dispatch_get_main_queue(), ^{
             CAReconcileCarPlayApplicationLibrary(nil);
             CASendDashboardAttach(dash, @"initWithWindowScene");
@@ -1039,6 +1056,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)handleConnect {
     %orig;
     gCurrentDashboard = self;
+    gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CAReconcileCarPlayApplicationLibrary(nil);
     CASendDashboardAttach(self, @"handleConnect");
 }
@@ -1046,6 +1064,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)_handleCarPlayUIReady {
     %orig;
     gCurrentDashboard = self;
+    gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CAReconcileCarPlayApplicationLibrary(nil);
     CASendDashboardAttach(self, @"carPlayUIReady");
 }
@@ -1053,6 +1072,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)_screenDidBecomeAvailable:(id)arg1 {
     %orig;
     gCurrentDashboard = self;
+    gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CASendDashboardAttach(self, @"screenDidBecomeAvailable");
 }
 
@@ -1093,6 +1113,12 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
     NSString *bid = CABundleIDFromDashboardObject(appOrLaunchInfo);
     if ([CAPrefs shared].enabled && bid.length) {
         if ([[CAPrefs shared] isAppBridged:bid]) {
+            NSTimeInterval sinceConnect = [[NSDate date] timeIntervalSince1970] - gLastDashboardConnectAt;
+            if (!url && [CAPrefs isNavigationBundleID:bid] && sinceConnect >= 0.0 && sinceConnect < 4.0) {
+                CALogInfo(@"CARPLAY", @"Blocked automatic OEM CarPlay startup launch of %@ (%.2fs after connect) so map stays closed until user opens it.",
+                          bid, sinceConnect);
+                return;
+            }
             CARequestOpenBridgedAppFromCarPlay(bid, self, @"_launchAppWithInfo");
             return;
         } else if (gSBOverlayVisible) {
@@ -1185,7 +1211,7 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.1.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.2.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

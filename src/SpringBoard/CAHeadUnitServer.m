@@ -283,11 +283,21 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
     CASplitWorkspaceViewController *ws = cpm.carWorkspace;
     BOOL overlayVis = cpm.isOverlayVisible && (ws != nil);
 
-    if (!self.renderBubble) {
-        self.renderBubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
-        self.renderBubble.dockOnRightEdge = YES;
+    BOOL bubbleShouldShow = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:overlayVis
+                                                                  workspaceMode:(ws ? (NSInteger)ws.mode : 0)
+                                                                 singleBundleID:(ws ? ws.activeSingleBundleID : nil)];
+    if (bubbleShouldShow) {
+        if (!self.renderBubble) {
+            self.renderBubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
+            self.renderBubble.dockOnRightEdge = YES;
+        }
+        self.renderBubble.suppressedByWorkspaceMode = NO;
+        self.renderBubble.hidden = NO;
+        [self.renderBubble applyTelemetry:[CAIPCBridge shared].latestTelemetry];
+    } else if (self.renderBubble) {
+        self.renderBubble.suppressedByWorkspaceMode = YES;
+        self.renderBubble.hidden = YES;
     }
-    [self.renderBubble applyTelemetry:[CAIPCBridge shared].latestTelemetry];
 
     NSMutableArray<NSDictionary *> *hitBoxes = [NSMutableArray array];
 
@@ -457,8 +467,8 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
         }];
         [hitBoxes addObject:@{ @"type" : @"home", @"rect" : [NSValue valueWithCGRect:dockHomeR] }];
 
-        // Floating Waze Speed / Limit / Turn Bubble
-        if ([CAPrefs shared].enabled && [CAPrefs shared].wazeBubbleEnabled) {
+        // Floating Speed / Limit / Turn Bubble (Smart: shown in 1-pane / Home, auto-hidden in 2-pane Split-Screen)
+        if (bubbleShouldShow && self.renderBubble) {
             CGSize bSize = [self.renderBubble preferredUnscaledSize];
             CGFloat bScale = [CAPrefs shared].wazeBubbleScale;
             CGPoint bCenter;
@@ -691,11 +701,40 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                     [[CACarPlayManager shared].carWorkspace applySplitRatio:r animated:NO];
                 });
             }
+        } else if ([act isEqualToString:@"bubble_mode"] && params[@"m"].length) {
+            NSInteger m = [params[@"m"] integerValue];
+            if (m >= 0 && m <= 2) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[CAPrefs shared] updateValue:@(m) forKey:@"bubbleDisplayMode"];
+                });
+            }
+        } else if ([act isEqualToString:@"kill_maps"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([CACarPlayManager shared].carWorkspace) {
+                    [[CACarPlayManager shared].carWorkspace closeMapOrRightAppFromUserAction];
+                } else {
+                    [[CAAppLauncher shared] closeAppCompletely:@"com.waze.iphone"];
+                    [[CAAppLauncher shared] closeAppCompletely:@"com.google.Maps"];
+                }
+            });
+        } else if ([act isEqualToString:@"camera_borrow"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared] handleCarPlayScreenUnavailable];
+            });
+        } else if ([act isEqualToString:@"camera_return"]) {
+            CGRect cf = CGRectMake(0, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
+            CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared] handleCarPlayScreenReturnWithContentFrame:cf
+                                                                      fullScreenSize:fs
+                                                                           dockRight:YES
+                                                                            wireless:YES
+                                                                            screenID:@"HEADUNIT_USB_SIM"];
+            });
         } else if ([act isEqualToString:@"bubble_style"]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSInteger next = ([CAPrefs shared].wazeBubbleStyle == 1) ? 0 : 1;
-                [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormX"];
-                [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormY"];
+                [[CAPrefs shared] saveBubbleNormalizedPositionX:-1.0 y:-1.0];
                 [[CAPrefs shared] updateValue:@(next) forKey:@"wazeBubbleStyle"];
             });
         } else if ([act isEqualToString:@"bubble_move"]) {
@@ -703,8 +742,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             double ny = [params[@"ny"] doubleValue];
             if (nx >= 0.0 && nx <= 1.0 && ny >= 0.0 && ny <= 1.0) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [[CAPrefs shared] updateValue:@(nx) forKey:@"wazeBubbleNormX"];
-                    [[CAPrefs shared] updateValue:@(ny) forKey:@"wazeBubbleNormY"];
+                    [[CAPrefs shared] saveBubbleNormalizedPositionX:nx y:ny];
                 });
             }
         }
@@ -721,17 +759,26 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
         for (CAAppEntry *e in [[CAAppLauncher shared] bridgedAppEntries]) {
             [appsArr addObject:@{ @"bid" : e.bundleID ?: @"", @"name" : e.displayName ?: @"" }];
         }
+        BOOL bubVis = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:(cpm.isOverlayVisible && ws != nil)
+                                                            workspaceMode:(ws ? (NSInteger)ws.mode : 0)
+                                                           singleBundleID:(ws ? ws.activeSingleBundleID : nil)];
         statusDict = @{
-            @"version" : @"2.1.0",
+            @"version" : @"2.2.0",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),
             @"externalCarConnected" : @(cpm.isConnectedToExternalCarPlay),
             @"wireless" : @(cpm.isWirelessSession),
             @"mode" : @(ws ? (NSInteger)ws.mode : 0),
+            @"singleApp" : ws.activeSingleBundleID ?: @"",
             @"leftApp" : ws.leftBundleID ?: ([CAPrefs shared].leftBundleID ?: @""),
             @"rightApp" : ws.rightBundleID ?: ([CAPrefs shared].rightBundleID ?: @""),
             @"preferredMap" : [CAPrefs shared].preferredMapBundleID ?: @"",
+            @"bubbleMode" : @([CAPrefs shared].bubbleDisplayMode),
+            @"bubbleVisible" : @(bubVis),
+            @"wazeRunning" : @([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.waze.iphone"]),
+            @"gmapsRunning" : @([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.google.Maps"]),
+            @"youtubeRunning" : @([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.google.ios.youtube"]),
             @"keyboardVisible" : @(ws ? ws.isOnCarKeyboardVisible : NO),
             @"stageW" : @(kCAHeadUnitStageW),
             @"stageH" : @(kCAHeadUnitStageH),

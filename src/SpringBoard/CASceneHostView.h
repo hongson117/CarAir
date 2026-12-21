@@ -11,5 +11,7 @@
 - (void)loadAppWithBundleID:(NSString *)bundleID;
 - (void)teardownHostedSceneAndRestore:(BOOL)restore;
 - (void)refreshSceneGeometryForce:(BOOL)force;
+- (void)refreshPresenterAfterScreenReturn;
+- (void)showClosedPlaceholderForBundleID:(NSString *)bundleID;
 
 @end

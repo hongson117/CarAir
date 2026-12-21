@@ -59,6 +59,10 @@
 
 - (void)selectAndApplyPreferredMapBundleID:(NSString *)mapBundleID {
     if (!mapBundleID.length || ![[CAAppLauncher shared] isAppInstalled:mapBundleID]) return;
+    NSString *prevLeft = self.leftBundleID;
+    NSString *prevRight = self.rightBundleID;
+    NSString *prevSingle = self.activeSingleBundleID;
+
     [[CAPrefs shared] selectPreferredMapBundleID:mapBundleID];
 
     if (self.mode == CAWorkspaceModeSplitScreen) {
@@ -78,6 +82,18 @@
         [self openSingleApp:mapBundleID];
     } else {
         self.rightBundleID = mapBundleID;
+    }
+
+    // Immediately suspend any previous map app (e.g. Waze when switching to Google Maps, or vice-versa)
+    // so two 3D map engines NEVER run concurrently in the background!
+    NSMutableSet<NSString *> *oldMaps = [NSMutableSet setWithObjects:@"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", nil];
+    if (prevLeft.length && [CAPrefs isNavigationBundleID:prevLeft]) [oldMaps addObject:prevLeft];
+    if (prevRight.length && [CAPrefs isNavigationBundleID:prevRight]) [oldMaps addObject:prevRight];
+    if (prevSingle.length && [CAPrefs isNavigationBundleID:prevSingle]) [oldMaps addObject:prevSingle];
+    for (NSString *otherMap in oldMaps) {
+        if (![otherMap isEqualToString:mapBundleID] && ![self isBundleIDCurrentlyVisible:otherMap]) {
+            [[CAAppLauncher shared] suspendBackgroundedApp:otherMap];
+        }
     }
 
     if ([CAPrefs shared].wazeKeepAliveBackground) {
@@ -508,6 +524,9 @@
     [self dismissInlinePicker];
     [self hideOnCarKeyboardForBundleID:nil];
 
+    NSString *prevLeft = self.leftPane.bundleID ?: self.leftBundleID;
+    NSString *prevRight = self.rightPane.bundleID ?: self.rightBundleID;
+
     if ([CAPrefs isNavigationBundleID:bundleID]) {
         [[CAPrefs shared] selectPreferredMapBundleID:bundleID];
     }
@@ -530,6 +549,15 @@
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:bundleID];
+
+    if (![CAPrefs shared].wazeKeepAliveBackground) {
+        if (prevRight.length && ![prevRight isEqualToString:bundleID]) {
+            [[CAAppLauncher shared] suspendBackgroundedApp:prevRight];
+        }
+        if (prevLeft.length && ![prevLeft isEqualToString:bundleID]) {
+            [[CAAppLauncher shared] suspendBackgroundedApp:prevLeft];
+        }
+    }
 
     CALogInfo(@"SPLIT", @"Opened single bridged app: %@ (wsBounds=%@ leftPane=%@)",
               bundleID, NSStringFromCGRect(self.view.bounds), NSStringFromCGRect(self.leftPane.frame));
@@ -730,8 +758,8 @@
     backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.66];
     [backdrop addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
-    CGFloat cardW = MIN(vb.size.width - 20.0, 470.0);
-    CGFloat cardH = MIN(vb.size.height - 16.0, 316.0);
+    CGFloat cardW = MIN(vb.size.width - 16.0, 474.0);
+    CGFloat cardH = MIN(vb.size.height - 10.0, 320.0);
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake((vb.size.width - cardW) * 0.5,
                                                             (vb.size.height - cardH) * 0.5,
                                                             cardW, cardH)];
@@ -740,12 +768,12 @@
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 
-    // Top Quick Map & Tool Row: [Waze] [Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
+    // Row 1: [🗺 Waze] [📍 Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
     NSString *curMap = [self preferredMapBundleID];
     BOOL isWaze = [curMap isEqualToString:@"com.waze.iphone"];
     BOOL isGMaps = [curMap isEqualToString:@"com.google.Maps"];
 
-    CGFloat topY = 10.0;
+    CGFloat topY = 8.0;
     CGFloat gap = 6.0;
     CGFloat closeW = 50.0;
     CGFloat availPillsW = cardW - 20.0 - closeW - gap * 4.0;
@@ -753,30 +781,58 @@
     CGFloat toolBtnW = floor((availPillsW - mapBtnW * 2.0) * 0.5);
 
     UIButton *wazeBtn = [self makeQuickActionPillWithTitle:@"🗺 Waze" active:isWaze action:@selector(handleQuickPickWaze)];
-    wazeBtn.frame = CGRectMake(10.0, topY, mapBtnW, 30.0);
+    wazeBtn.frame = CGRectMake(10.0, topY, mapBtnW, 28.0);
 
     UIButton *gmapsBtn = [self makeQuickActionPillWithTitle:@"📍 Google Maps" active:isGMaps action:@selector(handleQuickPickGoogleMaps)];
-    gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 30.0);
+    gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 28.0);
 
     UIButton *swapBtn = [self makeQuickActionPillWithTitle:@"⇄ Đảo" active:NO action:@selector(handleQuickSwapFromSheet)];
-    swapBtn.frame = CGRectMake(CGRectGetMaxX(gmapsBtn.frame) + gap, topY, toolBtnW, 30.0);
+    swapBtn.frame = CGRectMake(CGRectGetMaxX(gmapsBtn.frame) + gap, topY, toolBtnW, 28.0);
 
     UIButton *kbBtn = [self makeQuickActionPillWithTitle:@"⌨ Phím" active:self.onCarKeyboardVisible action:@selector(handleQuickKeyboardFromSheet)];
-    kbBtn.frame = CGRectMake(CGRectGetMaxX(swapBtn.frame) + gap, topY, toolBtnW, 30.0);
+    kbBtn.frame = CGRectMake(CGRectGetMaxX(swapBtn.frame) + gap, topY, toolBtnW, 28.0);
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.42 blue:0.40 alpha:1.0] forState:UIControlStateNormal];
     closeBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
-    closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 30.0);
+    closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 28.0);
     [closeBtn addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
+
+    // Row 2: [🫧 Bong bóng: Tự động / TẮT / Luôn hiện] + [⏹ Tắt hẳn Waze / Bản đồ]
+    NSInteger bMode = [CAPrefs shared].bubbleDisplayMode;
+    NSString *bubTitle = (bMode == 0) ? @"🫧 Bong bóng: TẮT"
+                       : ((bMode == 2) ? @"🫧 Bong bóng: Luôn hiện" : @"🫧 Bong bóng: Tự động (1 cửa)");
+    CGFloat row2Y = 41.0;
+    CGFloat bubW = floor((cardW - 20.0 - gap) * 0.56);
+    CGFloat killW = (cardW - 20.0 - gap) - bubW;
+
+    UIButton *bubbleToggleBtn = [self makeQuickActionPillWithTitle:bubTitle
+                                                            active:(bMode != 0)
+                                                            action:@selector(handleQuickToggleBubbleModeFromSheet)];
+    bubbleToggleBtn.frame = CGRectMake(10.0, row2Y, bubW, 27.0);
+
+    BOOL wazeRunning = [[CAAppLauncher shared] isProcessRunningForBundleID:@"com.waze.iphone"];
+    BOOL gmapsRunning = [[CAAppLauncher shared] isProcessRunningForBundleID:@"com.google.Maps"];
+    NSString *killTitle = wazeRunning ? @"⏹ Tắt hẳn Waze"
+                        : (gmapsRunning ? @"⏹ Tắt Google Maps" : @"⏹ Đóng khung Bản đồ");
+    UIButton *killMapBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [killMapBtn setTitle:killTitle forState:UIControlStateNormal];
+    [killMapBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.55 blue:0.52 alpha:1.0] forState:UIControlStateNormal];
+    killMapBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    killMapBtn.backgroundColor = [UIColor colorWithRed:0.35 green:0.08 blue:0.10 alpha:0.85];
+    killMapBtn.layer.cornerRadius = 8.0;
+    killMapBtn.layer.borderWidth = 1.0;
+    killMapBtn.layer.borderColor = [UIColor colorWithRed:1.0 green:0.36 blue:0.34 alpha:0.48].CGColor;
+    killMapBtn.frame = CGRectMake(CGRectGetMaxX(bubbleToggleBtn.frame) + gap, row2Y, killW, 27.0);
+    [killMapBtn addTarget:self action:@selector(handleQuickKillMapFromSheet) forControlEvents:UIControlEventTouchUpInside];
 
     UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[@"Chọn App Khung Trái", @"Chọn App Khung Phải (Bản đồ)"]];
     sideSeg.selectedSegmentIndex = self.pickingRightSide ? 1 : 0;
-    sideSeg.frame = CGRectMake(10.0, 46.0, cardW - 20.0, 28.0);
+    sideSeg.frame = CGRectMake(10.0, 73.0, cardW - 20.0, 27.0);
     [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
 
-    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 80.0, cardW - 16.0, cardH - 88.0)];
+    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 105.0, cardW - 16.0, cardH - 111.0)];
     NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
     NSInteger cols = 4;
     CGFloat cellW = floor((cardW - 16.0) / cols);
@@ -816,11 +872,102 @@
     [card addSubview:swapBtn];
     [card addSubview:kbBtn];
     [card addSubview:closeBtn];
+    [card addSubview:bubbleToggleBtn];
+    [card addSubview:killMapBtn];
     [card addSubview:sideSeg];
     [card addSubview:listScroll];
     [backdrop addSubview:card];
     [self.view addSubview:backdrop];
     self.pickerBackdrop = backdrop;
+}
+
+- (void)handleQuickToggleBubbleModeFromSheet {
+    NSInteger cur = [CAPrefs shared].bubbleDisplayMode;
+    // Toggle directly between Smart Auto (1-pane show, 2-pane hide) <-> Off, or from Always -> Off
+    NSInteger next = (cur == 0) ? 1 : 0;
+    [[CAPrefs shared] updateValue:@(next) forKey:@"bubbleDisplayMode"];
+    if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
+        [self.delegate splitWorkspaceDidUpdateState:self];
+    }
+    [self presentInlineAppPickerMenu];
+}
+
+- (void)handleQuickKillMapFromSheet {
+    [self dismissInlinePicker];
+    [self closeMapOrRightAppFromUserAction];
+}
+
+- (void)closeMapOrRightAppFromUserAction {
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        BOOL rightIsMap = [CAPrefs isNavigationBundleID:self.rightBundleID];
+        BOOL leftIsMap = [CAPrefs isNavigationBundleID:self.leftBundleID];
+        if (rightIsMap || !leftIsMap) {
+            NSString *closingBid = self.rightBundleID;
+            NSString *keepBid = self.leftBundleID.length ? self.leftBundleID : @"com.google.ios.youtube";
+            [self.rightPane teardownHostedSceneAndRestore:NO];
+            if (closingBid.length) {
+                [[CAAppLauncher shared] closeAppCompletely:closingBid];
+            }
+            if ([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.waze.iphone"] &&
+                ![keepBid isEqualToString:@"com.waze.iphone"]) {
+                [[CAAppLauncher shared] closeAppCompletely:@"com.waze.iphone"];
+            }
+            [self openSingleApp:keepBid];
+            return;
+        } else {
+            NSString *closingBid = self.leftBundleID;
+            NSString *keepBid = self.rightBundleID.length ? self.rightBundleID : @"com.google.ios.youtube";
+            [self.leftPane teardownHostedSceneAndRestore:NO];
+            if (closingBid.length) {
+                [[CAAppLauncher shared] closeAppCompletely:closingBid];
+            }
+            [self openSingleApp:keepBid];
+            return;
+        }
+    } else if (self.mode == CAWorkspaceModeSingleApp && [CAPrefs isNavigationBundleID:self.activeSingleBundleID]) {
+        NSString *closingBid = self.activeSingleBundleID;
+        [self.leftPane showClosedPlaceholderForBundleID:closingBid];
+        [[CAAppLauncher shared] closeAppCompletely:closingBid];
+        return;
+    }
+
+    // Even when in 1-pane YouTube or Home Grid, ensure background Waze / Google Maps processes are cleanly shut down
+    if ([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.waze.iphone"]) {
+        [[CAAppLauncher shared] closeAppCompletely:@"com.waze.iphone"];
+    }
+    if ([[CAAppLauncher shared] isProcessRunningForBundleID:@"com.google.Maps"]) {
+        [[CAAppLauncher shared] closeAppCompletely:@"com.google.Maps"];
+    }
+    if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
+        [self.delegate splitWorkspaceDidUpdateState:self];
+    }
+}
+
+- (void)refreshHostedPresentersAfterScreenReturn {
+    if (self.mode == CAWorkspaceModeSingleApp) {
+        [self.leftPane refreshPresenterAfterScreenReturn];
+    } else if (self.mode == CAWorkspaceModeSplitScreen) {
+        [self.leftPane refreshPresenterAfterScreenReturn];
+        [self.rightPane refreshPresenterAfterScreenReturn];
+    }
+}
+
+- (NSArray<NSString *> *)currentlyVisibleMediaBundleIDs {
+    NSMutableArray<NSString *> *res = [NSMutableArray array];
+    if (self.mode == CAWorkspaceModeSingleApp && self.activeSingleBundleID.length) {
+        if (![CAPrefs isNavigationBundleID:self.activeSingleBundleID]) {
+            [res addObject:self.activeSingleBundleID];
+        }
+    } else if (self.mode == CAWorkspaceModeSplitScreen) {
+        if (self.leftBundleID.length && ![CAPrefs isNavigationBundleID:self.leftBundleID]) {
+            [res addObject:self.leftBundleID];
+        }
+        if (self.rightBundleID.length && ![CAPrefs isNavigationBundleID:self.rightBundleID] &&
+            ![res containsObject:self.rightBundleID]) {
+            [res addObject:self.rightBundleID];
+        }
+    }
+    return res;
 }
 
 - (void)handleQuickPickWaze {

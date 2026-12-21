@@ -21,6 +21,11 @@
 - (UIImage *)carAirBrandIcon;
 
 // Finds or launches the app's canonical phone UIWindowScene FBScene (ignoring CarPlay template scenes)
+- (BOOL)isProcessRunningForBundleID:(NSString *)bundleID;
+- (BOOL)wasAppRecentlyClosedByUser:(NSString *)bundleID;
+- (void)clearUserClosedFlagForBundleID:(NSString *)bundleID;
+- (void)suspendBackgroundedApp:(NSString *)bundleID;
+- (void)closeAppCompletely:(NSString *)bundleID;
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID;
 - (void)acquirePhoneSceneForBundleID:(NSString *)bundleID
                           completion:(void (^)(FBScene *scene, NSError *error))completion;

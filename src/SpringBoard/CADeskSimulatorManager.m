@@ -54,7 +54,6 @@
 @property (nonatomic, strong) NSTimer *clockTimer;
 @property (nonatomic, strong) CAWazeBubbleView *deskWazeBubble;
 @property (nonatomic, assign) BOOL wirelessCompactMode;
-@property (nonatomic, strong) UILabel *wirelessSimBadge;
 
 @property (nonatomic, strong) CAPassthroughWindow *floatingPillWindow;
 @property (nonatomic, strong) UIControl *floatingPillButton;
@@ -144,9 +143,23 @@
     });
 }
 
+- (void)syncDeskBubbleVisibility {
+    if (!self.deskWazeBubble) return;
+    NSInteger mode = self.deskWorkspace ? (NSInteger)self.deskWorkspace.mode : 0;
+    NSString *singleBid = self.deskWorkspace ? self.deskWorkspace.activeSingleBundleID : nil;
+    BOOL vis = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:YES workspaceMode:mode singleBundleID:singleBid];
+    self.deskWazeBubble.suppressedByWorkspaceMode = !vis;
+    self.deskWazeBubble.hidden = !vis;
+    if (vis) {
+        [self.deskWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
+        [self.deskWazeBubble.superview bringSubviewToFront:self.deskWazeBubble];
+    }
+    [[CAIPCBridge shared] setGPSFallbackActive:vis];
+}
+
 - (void)handlePrefsChanged {
     [self updateFloatingPillVisibility];
-    [self.deskWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:YES];
+    [self syncDeskBubbleVisibility];
     if (![CAPrefs shared].enabled && self.isPresentingSimulator) {
         [self dismissSimulator];
     }
@@ -388,9 +401,9 @@
     [win makeKeyAndVisible];
     self.simulatorWindow = win;
 
-    [[CAIPCBridge shared] setGPSFallbackActive:YES];
     [workspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
                                  right:[CAPrefs shared].rightBundleID];
+    [self syncDeskBubbleVisibility];
 
     if ([CAPrefs shared].wazeKeepAliveBackground) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -432,30 +445,7 @@
     self.deskWorkspace.view.frame = CGRectMake(0, 0, contentW, stageH);
     self.dockStrip.frame = CGRectMake(contentW, 0, dockW, stageH);
 
-    if (enabled) {
-        if (!self.wirelessSimBadge) {
-            UILabel *b = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, 258, 18)];
-            b.backgroundColor = [UIColor colorWithRed:0.05 green:0.18 blue:0.14 alpha:0.88];
-            b.textColor = [UIColor colorWithRed:0.38 green:1.0 blue:0.74 alpha:1.0];
-            b.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightBold];
-            b.textAlignment = NSTextAlignmentCenter;
-            b.layer.cornerRadius = 6.0;
-            b.clipsToBounds = YES;
-            b.userInteractionEnabled = NO;
-            [self.landscapeStage addSubview:b];
-            self.wirelessSimBadge = b;
-        }
-        self.wirelessSimBadge.text = @" WIRELESS AirPlay 2 • 1280×720@2x (640×360pt) ";
-        self.wirelessSimBadge.hidden = NO;
-        [self.landscapeStage bringSubviewToFront:self.wirelessSimBadge];
-    } else {
-        self.wirelessSimBadge.hidden = YES;
-    }
-
-    if (self.deskWazeBubble) {
-        [self.deskWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:YES];
-        [self.landscapeStage bringSubviewToFront:self.deskWazeBubble];
-    }
+    [self syncDeskBubbleVisibility];
     CALogInfo(@"CARPLAY", @"Desk Simulator Wireless AirPlay 2 viewport=%d (stage=%.0fx%.0f, content=%.0fx%.0f)",
               enabled, stageW, stageH, contentW, stageH);
 }
@@ -492,9 +482,7 @@
     self.dockSplitButton.backgroundColor = isSplit
         ? [UIColor colorWithRed:0.12 green:0.72 blue:0.38 alpha:1.0]
         : [UIColor colorWithWhite:1.0 alpha:0.16];
-    if (self.deskWazeBubble) {
-        [self.deskWazeBubble.superview bringSubviewToFront:self.deskWazeBubble];
-    }
+    [self syncDeskBubbleVisibility];
 }
 
 - (void)dismissSimulator {
@@ -519,7 +507,6 @@
     self.simulatorWindow = nil;
     self.landscapeStage = nil;
     self.dockStrip = nil;
-    self.wirelessSimBadge = nil;
     self.wirelessCompactMode = NO;
 
     self.presentingSimulator = NO;

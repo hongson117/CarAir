@@ -3,6 +3,8 @@
 #import "CALogger.h"
 #import "CARootPath.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
+#include <signal.h>
 
 @implementation CAAppEntry
 @end
@@ -32,6 +34,7 @@
 @property (nonatomic, strong) UIImage *cachedBrandIcon;
 @property (nonatomic, strong) NSMutableSet<id> *activeTransactions;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingAcquisitions;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *userClosedTimestamps;
 @end
 
 @implementation CAAppLauncher
@@ -54,6 +57,7 @@
         _iconCache.countLimit = 120;
         _activeTransactions = [NSMutableSet set];
         _pendingAcquisitions = [NSMutableDictionary dictionary];
+        _userClosedTimestamps = [NSMutableDictionary dictionary];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(invalidateBridgedCache)
                                                      name:kCAPrefsChangedNotification
@@ -495,6 +499,154 @@
     }
 }
 
+- (BOOL)wasAppRecentlyClosedByUser:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    NSNumber *ts = self.userClosedTimestamps[bundleID];
+    if (!ts) return NO;
+    return (([[NSDate date] timeIntervalSince1970] - ts.doubleValue) < 600.0);
+}
+
+- (void)clearUserClosedFlagForBundleID:(NSString *)bundleID {
+    if (bundleID.length) {
+        [self.userClosedTimestamps removeObjectForKey:bundleID];
+    }
+}
+
+- (BOOL)isBundleIDFrontmostOnUnlockedPhone:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    BOOL locked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+        ? [[lsCls sharedInstance] isUILocked] : NO;
+    if (locked) return NO;
+    UIApplication *sbApp = [UIApplication sharedApplication];
+    SEL frontSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    if ([sbApp respondsToSelector:frontSel]) {
+        SBApplication *frontApp = ((id (*)(id, SEL))objc_msgSend)(sbApp, frontSel);
+        if (frontApp && [[frontApp bundleIdentifier] isEqualToString:bundleID]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)suspendBackgroundedApp:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    [self.keepAliveBundleIDs removeObject:bundleID];
+
+    NSArray<CAHostedSceneRecord *> *recs = [self.hostedRecords allValues];
+    for (CAHostedSceneRecord *rec in recs) {
+        if ([rec.bundleID isEqualToString:bundleID] || [rec.sceneID containsString:bundleID]) {
+            if (rec.isBackgroundKeepAliveOnly) {
+                if (rec.underLockAssertion && [rec.underLockAssertion respondsToSelector:@selector(invalidate)]) {
+                    @try { [rec.underLockAssertion performSelector:@selector(invalidate)]; } @catch (__unused NSException *e) {}
+                    rec.underLockAssertion = nil;
+                }
+                [self.hostedRecords removeObjectForKey:rec.sceneID];
+            }
+        }
+    }
+
+    if ([self isBundleIDFrontmostOnUnlockedPhone:bundleID]) return;
+
+    FBSceneManager *mgr = [NSClassFromString(@"FBSceneManager") sharedInstance];
+    if (!mgr) return;
+    NSMutableArray<FBScene *> *toSuspend = [NSMutableArray array];
+    [mgr enumerateScenesWithBlock:^(FBScene *scene, __unused BOOL *stop) {
+        if ([CAAppLauncher isPhoneApplicationScene:scene matchingBundleID:bundleID] &&
+            ![self isSceneActivelyHosted:scene]) {
+            [toSuspend addObject:scene];
+        }
+    }];
+
+    FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
+    CGRect mainBounds = mainDisp ? mainDisp.bounds : CGRectMake(0, 0, 414, 736);
+    for (FBScene *sc in toSuspend) {
+        @try {
+            [sc updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+                if (mainDisp) [s setDisplayConfiguration:mainDisp];
+                [s setFrame:CGRectMake(0, 0, mainBounds.size.width, mainBounds.size.height)];
+                [s setInterfaceOrientation:UIInterfaceOrientationPortrait];
+                [s setForeground:NO];
+                if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:YES];
+                if ([s respondsToSelector:@selector(setStatusBarDisabled:)]) [s setStatusBarDisabled:NO];
+                if ([s respondsToSelector:@selector(setEnhancedWindowingEnabled:)]) [s setEnhancedWindowingEnabled:NO];
+                if ([s respondsToSelector:@selector(setScreenBoundsIgnoresSceneOrientation:)]) [s setScreenBoundsIgnoresSceneOrientation:NO];
+                if ([s respondsToSelector:@selector(bls_setLiveUpdating:)]) [s bls_setLiveUpdating:NO];
+                if ([s respondsToSelector:@selector(bls_setUnrestrictedFramerateUpdates:)]) [s bls_setUnrestrictedFramerateUpdates:NO];
+            }];
+            CALogInfo(@"SCENE", @"Suspended inactive app %@ (%@) to normal iOS background (0%% GPU).", bundleID, sc.identifier);
+        } @catch (NSException *e) {
+            CALogWarn(@"SCENE", @"suspendBackgroundedApp(%@) exception: %@", bundleID, e);
+        }
+    }
+}
+
+- (void)closeAppCompletely:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    self.userClosedTimestamps[bundleID] = @([[NSDate date] timeIntervalSince1970]);
+    [self.keepAliveBundleIDs removeObject:bundleID];
+
+    NSArray<CAHostedSceneRecord *> *recs = [self.hostedRecords allValues];
+    for (CAHostedSceneRecord *rec in recs) {
+        if ([rec.bundleID isEqualToString:bundleID] || [rec.sceneID containsString:bundleID]) {
+            if (rec.underLockAssertion && [rec.underLockAssertion respondsToSelector:@selector(invalidate)]) {
+                @try { [rec.underLockAssertion performSelector:@selector(invalidate)]; } @catch (__unused NSException *e) {}
+                rec.underLockAssertion = nil;
+            }
+            [self.hostedRecords removeObjectForKey:rec.sceneID];
+        }
+    }
+
+    [self suspendBackgroundedApp:bundleID];
+
+    // Safe POSIX termination via FBProcess.pid (NEVER call FBSystemService terminateApplication:forReason:0!)
+    Class pmCls = NSClassFromString(@"FBProcessManager");
+    if (pmCls && [pmCls respondsToSelector:@selector(sharedInstance)]) {
+        NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
+        for (FBProcess *p in procs) {
+            int pid = p.pid;
+            if (p.isRunning && pid > 1) {
+                CALogInfo(@"SCENE", @"User requested clean close for %@ -> sending SIGTERM to pid=%d", bundleID, pid);
+                kill(pid, SIGTERM);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    NSArray<FBProcess *> *still = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
+                    for (FBProcess *sp in still) {
+                        if (sp.isRunning && sp.pid == pid) {
+                            kill(pid, SIGKILL);
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+- (void)pollCanonicalOpenForBundleID:(NSString *)bundleID
+                            attempts:(NSInteger)attemptsLeft
+                          completion:(void (^)(FBScene *scene, NSError *error))completion {
+    FBScene *scene = [self existingPhoneSceneForBundleID:bundleID];
+    if (scene && (scene.clientProcess.pid > 0 || [self isProcessRunningForBundleID:bundleID])) {
+        [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+            [s setForeground:YES];
+            if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:NO];
+            if ([s respondsToSelector:@selector(setDeactivationReasons:)]) [s setDeactivationReasons:0];
+            if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
+        }];
+        CALogInfo(@"SCENE", @"Canonical SpringBoard open ready for %@: id=%@ pid=%d",
+                  bundleID, scene.identifier, scene.clientProcess ? scene.clientProcess.pid : 0);
+        if (completion) completion(scene, nil);
+        return;
+    }
+    if (attemptsLeft <= 0) {
+        CALogInfo(@"SCENE", @"Canonical openApplication did not yield scene yet for %@ — falling back to FBApplicationUpdateScenesTransaction.", bundleID);
+        [self startSceneTransactionForBundleID:bundleID completion:completion];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self pollCanonicalOpenForBundleID:bundleID attempts:(attemptsLeft - 1) completion:completion];
+    });
+}
+
 - (void)acquirePhoneSceneForBundleID:(NSString *)bundleID
                           completion:(void (^)(FBScene *scene, NSError *error))completion {
     if (!bundleID.length) {
@@ -508,6 +660,8 @@
         return;
     }
 
+    [self clearUserClosedFlagForBundleID:bundleID];
+
     FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
     if (existing && (existing.clientProcess.pid > 0 || [self isProcessRunningForBundleID:bundleID])) {
         NSUInteger layers = [CAAppLauncher gpuLayerCountForScene:existing];
@@ -516,6 +670,7 @@
                   existing.clientProcess ? existing.clientProcess.pid : 0);
         [existing updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
             [s setForeground:YES];
+            if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:NO];
             if ([s respondsToSelector:@selector(setDeactivationReasons:)]) [s setDeactivationReasons:0];
             if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
         }];
@@ -523,7 +678,7 @@
         return;
     }
 
-    // Coalesce concurrent cold-launch requests for the same bundleID so keep-alive and split-screen never race!
+    // Coalesce concurrent cold-launch requests for the same bundleID
     NSMutableArray *waiters = self.pendingAcquisitions[bundleID];
     if (waiters) {
         if (completion) [waiters addObject:[completion copy]];
@@ -542,17 +697,23 @@
         }
     };
 
-    if (!existing && [self isProcessRunningForBundleID:bundleID]) {
-        FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
-        if (sys && [sys respondsToSelector:@selector(terminateApplication:forReason:andReport:withDescription:completion:)]) {
-            CALogWarn(@"SCENE", @"Terminating headless process %@ before clean FBApplicationUpdateScenesTransaction bootstrap...", bundleID);
-            [sys terminateApplication:bundleID forReason:0 andReport:NO withDescription:@"CarAir scene bootstrap" completion:^{
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self startSceneTransactionForBundleID:bundleID completion:finishAll];
-                });
-            }];
-            return;
-        }
+    // First try canonical SpringBoard FBSystemService openApplication: so multi-scene apps (Waze v5.23.0)
+    // activate their single persisted scene session cleanly without duplicate -default scenes or process kills!
+    [self ensureDisplayPipelineReadyForColdLaunch];
+    FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
+    if (sys && [sys respondsToSelector:@selector(openApplication:withOptions:originator:requestID:completion:)]) {
+        CALogInfo(@"SCENE", @"Requesting canonical FBSystemService openApplication for %@...", bundleID);
+        [sys openApplication:bundleID
+                 withOptions:@{@"__ActivateSuspended": @NO}
+                  originator:nil
+                   requestID:nil
+                  completion:^(NSError *openErr) {
+            if (openErr) {
+                CALogWarn(@"SCENE", @"FBSystemService openApplication(%@) returned %@ — using direct scene transaction.", bundleID, openErr);
+            }
+        }];
+        [self pollCanonicalOpenForBundleID:bundleID attempts:8 completion:finishAll];
+        return;
     }
 
     [self startSceneTransactionForBundleID:bundleID completion:finishAll];
@@ -639,13 +800,22 @@
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration]
             ?: rec.originalDisplayConfig;
         CGRect mainBounds = mainDisp ? mainDisp.bounds : CGRectMake(0, 0, 414, 736);
-        CALogInfo(@"SCENE", @"Restoring scene %@ back to iPhone main display bounds %@",
-                  scene.identifier, NSStringFromCGRect(mainBounds));
+        BOOL keepPhoneForeground = [self isBundleIDFrontmostOnUnlockedPhone:bid];
+        CALogInfo(@"SCENE", @"Unregistered scene %@ (%@) -> main display %@ (phoneForeground=%d, backgrounding=%d)",
+                  scene.identifier, bid ?: @"?", NSStringFromCGRect(mainBounds), keepPhoneForeground, !keepPhoneForeground);
         @try {
             [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
                 if (mainDisp) [s setDisplayConfiguration:mainDisp];
                 [s setFrame:CGRectMake(0, 0, mainBounds.size.width, mainBounds.size.height)];
                 [s setInterfaceOrientation:UIInterfaceOrientationPortrait];
+                if (!keepPhoneForeground) {
+                    [s setForeground:NO];
+                    if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:YES];
+                    if ([s respondsToSelector:@selector(bls_setLiveUpdating:)]) [s bls_setLiveUpdating:NO];
+                }
+                if ([s respondsToSelector:@selector(bls_setUnrestrictedFramerateUpdates:)]) {
+                    [s bls_setUnrestrictedFramerateUpdates:NO];
+                }
                 if ([s respondsToSelector:@selector(setStatusBarDisabled:)]) {
                     [s setStatusBarDisabled:NO];
                 }
@@ -733,7 +903,9 @@
         if ([s respondsToSelector:@selector(setUnderLock:)]) [s setUnderLock:NO];
         if ([s respondsToSelector:@selector(bls_setBlanked:)]) [s bls_setBlanked:NO];
         if ([s respondsToSelector:@selector(bls_setLiveUpdating:)]) [s bls_setLiveUpdating:YES];
-        if ([s respondsToSelector:@selector(bls_setUnrestrictedFramerateUpdates:)]) [s bls_setUnrestrictedFramerateUpdates:YES];
+    }
+    if ([s respondsToSelector:@selector(bls_setUnrestrictedFramerateUpdates:)]) {
+        [s bls_setUnrestrictedFramerateUpdates:NO];
     }
 
     if ([s respondsToSelector:@selector(setSafeAreaInsetsPortrait:)]) {
