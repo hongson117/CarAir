@@ -429,6 +429,7 @@
 }
 
 - (void)setCinemaFullscreenActive:(BOOL)active animated:(BOOL)animated {
+    [self dismissInlinePicker];
     if (self.mode != CAWorkspaceModeSingleApp) {
         active = NO;
     }
@@ -1061,7 +1062,23 @@
         @"Khung Trái",
         @"Khung Phải (Map)"
     ]];
-    sideSeg.selectedSegmentIndex = (self.pickerTargetSlot >= 0 && self.pickerTargetSlot <= 2) ? self.pickerTargetSlot : 0;
+    if (@available(iOS 13.0, *)) {
+        sideSeg.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        sideSeg.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        sideSeg.selectedSegmentTintColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.40 alpha:1.0];
+    }
+    [sideSeg setTitleTextAttributes:@{
+        NSForegroundColorAttributeName : [UIColor colorWithWhite:0.92 alpha:1.0],
+        NSFontAttributeName : [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold]
+    } forState:UIControlStateNormal];
+    [sideSeg setTitleTextAttributes:@{
+        NSForegroundColorAttributeName : [UIColor whiteColor],
+        NSFontAttributeName : [UIFont systemFontOfSize:11.0 weight:UIFontWeightHeavy]
+    } forState:UIControlStateSelected];
+    NSInteger defaultSlot = (self.mode == CAWorkspaceModeSingleApp) ? 0 : self.pickerTargetSlot;
+    if (defaultSlot < 0 || defaultSlot > 2) defaultSlot = 0;
+    self.pickerTargetSlot = defaultSlot;
+    sideSeg.selectedSegmentIndex = defaultSlot;
     sideSeg.frame = CGRectMake(10.0, 73.0, cardW - 20.0, 27.0);
     [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
 

@@ -361,17 +361,20 @@
     CGFloat zoomMult = 1.0;
     UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
 
+    CGSize mainScrSize = [UIScreen mainScreen].bounds.size;
+    CGFloat maxSafeLogicalW = MAX(667.0, MAX(mainScrSize.width, mainScrSize.height));
+
     if (self.cinemaLandscapeFullscreen && self.cinemaZoomMode != 3 && b.size.width >= b.size.height) {
         // Cinema Full-Max 16:9 Widescreen Mode (0-degree upright Enhanced Windowing on landscape CarPlay display):
-        // Uses native iPhone Plus 16:9 landscape logical resolution (736x414, capped <= 780pt wide for ultra-wide
-        // 21:9 head units so @3x CoreAnimation backing stores never exceed tile limits) and fills 100% edge-to-edge!
-        CGFloat baseH = 414.0;
+        // Uses native iPhone landscape logical resolution (e.g. 736x414 on iPhone 8 Plus, capped <= maxSafeLogicalW
+        // so @3x CoreAnimation backing stores never clip on ultra-wide 21:9 head units) and fills 100% edge-to-edge!
+        CGFloat baseH = MIN(414.0, round(maxSafeLogicalW * 9.0 / 16.0));
         effScale = b.size.height / baseH;
         if (effScale < 0.24) effScale = 0.24;
         CGFloat logicalH = baseH;
         CGFloat logicalW = MAX(640.0, round(b.size.width / effScale));
-        if (logicalW > 780.0) {
-            logicalW = 780.0;
+        if (logicalW > maxSafeLogicalW) {
+            logicalW = maxSafeLogicalW;
             effScale = b.size.width / logicalW;
             logicalH = MAX(280.0, round(b.size.height / effScale));
         }
@@ -386,8 +389,8 @@
         CGFloat maxScaleW = b.size.width / 375.0;
         CGFloat maxScaleH = b.size.height / 460.0;
         effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
-        if ((b.size.width / MAX(effScale, 0.01)) > 760.0) {
-            effScale = b.size.width / 760.0;
+        if ((b.size.width / MAX(effScale, 0.01)) > maxSafeLogicalW) {
+            effScale = b.size.width / maxSafeLogicalW;
         }
         if (effScale < 0.24) effScale = 0.24;
 
