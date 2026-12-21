@@ -235,10 +235,9 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "- **Kiến trúc đa tiến trình chuẩn iOS 16 (`v2.0.0`):** Nạp trực tiếp `CarAirCarPlay.dylib` vào tiến trình `com.apple.CarPlayApp` (`/System/Library/CoreServices/CarPlay.app`) kết nối thời gian thực với `SpringBoard`, gắn trực tiếp `UIRootSceneWindow` lên màn hình ngoài của xe (`AVExternalDevice` + `CADisplay`) không đè lên thanh Dock 58pt.\n"
-                            "- **Đầu Màn Hình CarPlay Giả Lập Trên Máy Tính (`pc_headunit_emulator.py`):** Truyền trực tiếp luồng GPU `1280×720` từ iPhone qua cáp USB sang màn hình PC (màn hình iPhone giữ nguyên hoặc tắt khóa màn).\n"
-                            "- **Tối ưu toàn diện cho cả Wired & Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast):** chặn `AVPlayer` chuyển màn đen AirPlay, giữ ứng dụng sống khi khóa màn bỏ túi quần, tự khôi phục Chia đôi sau rớt Wi-Fi tạm thời.\n"
-                            "- Hỗ trợ cài đặt qua nguồn Sileo cho cả 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful)."
+                            "- **Bong bóng thông minh tự tắt/mở & đồng bộ theo Bản đồ (`v2.2.1`):** Mặc định mở 1 cửa hiện bong bóng siêu nhẹ (không dùng kính mờ gây lag), mở 2 cửa Chia đôi tự ẩn bong bóng. Mở Google Maps bong bóng tự mang giao diện Google Maps & tắt sạch Waze; mở Waze bong bóng tự mang giao diện Waze & tắt sạch Google Maps.\n"
+                            "- **Tự động phát lại YouTube sau Camera 360 xe VinFast VF8:** Tự làm tươi `UIScenePresenter` và khôi phục phát `HAMPlayer` / `AVPlayer` ngay khi màn hình xe đóng camera 360 trả lại CarPlay.\n"
+                            "- **Kiến trúc đa tiến trình chuẩn iOS 16:** Gắn trực tiếp `UIRootSceneWindow` lên màn hình ngoài của xe (`AVExternalDevice` + `CADisplay`), kèm bàn phím cảm ứng trên màn xe và hỗ trợ đủ 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful)."
                         ),
                     },
                 ],

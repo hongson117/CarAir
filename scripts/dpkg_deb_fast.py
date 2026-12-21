@@ -147,7 +147,7 @@ def main() -> int:
         a = args[i]
         if a in ("-b", "--build"):
             mode = "build"
-        elif a in ("-I", "--info"):
+        elif a in ("-I", "--info", "-f", "--field"):
             mode = "info"
         elif a.startswith("-Z"):
             if len(a) > 2:
