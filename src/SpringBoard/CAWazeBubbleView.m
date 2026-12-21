@@ -320,8 +320,16 @@
 
         self.speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:23.0 weight:UIFontWeightHeavy];
         self.speedValueLabel.frame = CGRectMake(46.0, 3.0, 68.0, 26.0);
-        self.speedUnitLabel.text = @"km/h • WAZE";
-        self.speedUnitLabel.frame = CGRectMake(45.0, 29.0, 72.0, 13.0);
+        NSString *prefMap = [CAPrefs shared].preferredMapBundleID ?: @"";
+        NSString *mapShort = @"MAPS";
+        if ([self.currentState.sourceTag hasPrefix:@"waze"] || [self.currentState.sourceTag isEqualToString:@"hlp"] ||
+            [prefMap isEqualToString:@"com.waze.iphone"]) {
+            mapShort = @"WAZE";
+        } else if ([prefMap isEqualToString:@"com.google.Maps"]) {
+            mapShort = @"GMAPS";
+        }
+        self.speedUnitLabel.text = [NSString stringWithFormat:@"km/h • %@", mapShort];
+        self.speedUnitLabel.frame = CGRectMake(45.0, 29.0, 74.0, 13.0);
         self.liveDot.frame = CGRectMake(114.0, 8.0, 6.0, 6.0);
 
         self.navDivider.hidden = !hasExtra;
@@ -351,14 +359,12 @@
     if (!visible || (!self.superview && !self.hostTightWindow)) return;
 
     CGRect sv = self.superview ? self.superview.bounds : CGRectZero;
-    if (self.hostTightWindow) {
-        if (self.externalVisibleRect.size.width > 100 && self.externalVisibleRect.size.height > 100) {
-            sv = self.externalVisibleRect;
-        } else {
-            sv = CGRectMake(0, 0,
-                            self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0,
-                            self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0);
-        }
+    if (self.externalVisibleRect.size.width > 100 && self.externalVisibleRect.size.height > 100) {
+        sv = self.externalVisibleRect;
+    } else if (self.hostTightWindow) {
+        sv = CGRectMake(0, 0,
+                        self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0,
+                        self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0);
     }
     if (sv.size.width < 100 || sv.size.height < 100) return;
 
@@ -459,33 +465,33 @@
     }
 
     if (!self.superview) return;
-    CGRect sv = self.superview.bounds;
+    CGRect sv = (self.externalVisibleRect.size.width > 100 && self.externalVisibleRect.size.height > 100)
+        ? self.externalVisibleRect : self.superview.bounds;
     CGPoint delta = [pan translationInView:self.superview];
     CGFloat sc = [CAPrefs shared].wazeBubbleScale;
     CGFloat halfW = (self.bounds.size.width * sc) * 0.5 + 4.0;
     CGFloat halfH = (self.bounds.size.height * sc) * 0.5 + 4.0;
 
     CGPoint c = CGPointMake(self.center.x + delta.x, self.center.y + delta.y);
-    c.x = MAX(halfW, MIN(sv.size.width - halfW, c.x));
-    c.y = MAX(halfH, MIN(sv.size.height - halfH, c.y));
+    c.x = MAX(sv.origin.x + halfW, MIN(CGRectGetMaxX(sv) - halfW, c.x));
+    c.y = MAX(sv.origin.y + halfH, MIN(CGRectGetMaxY(sv) - halfH, c.y));
     self.center = c;
     [pan setTranslation:CGPointZero inView:self.superview];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        // Magnetic snap if dragged close to top, bottom, left, or right Dock strip
-        if (c.x > sv.size.width - halfW - 22.0) c.x = sv.size.width - halfW;
-        else if (c.x < halfW + 22.0) c.x = halfW;
-        if (c.y < halfH + 16.0) c.y = halfH + 4.0;
+        if (c.x > CGRectGetMaxX(sv) - halfW - 22.0) c.x = CGRectGetMaxX(sv) - halfW;
+        else if (c.x < sv.origin.x + halfW + 22.0) c.x = sv.origin.x + halfW;
+        if (c.y < sv.origin.y + halfH + 16.0) c.y = sv.origin.y + halfH + 4.0;
 
         [UIView animateWithDuration:0.18 animations:^{
             self.center = c;
         }];
 
-        CGFloat nx = c.x / MAX(sv.size.width, 1.0);
-        CGFloat ny = c.y / MAX(sv.size.height, 1.0);
+        CGFloat nx = (c.x - sv.origin.x) / MAX(sv.size.width, 1.0);
+        CGFloat ny = (c.y - sv.origin.y) / MAX(sv.size.height, 1.0);
         [[CAPrefs shared] updateValue:@(nx) forKey:@"wazeBubbleNormX"];
         [[CAPrefs shared] updateValue:@(ny) forKey:@"wazeBubbleNormY"];
-        CALogInfo(@"BUBBLE", @"Moved Waze Floating Bubble to norm=(%.3f, %.3f)", nx, ny);
+        CALogInfo(@"BUBBLE", @"Moved Floating Bubble to norm=(%.3f, %.3f)", nx, ny);
     }
 }
 

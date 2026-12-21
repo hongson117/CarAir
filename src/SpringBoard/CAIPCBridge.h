@@ -27,6 +27,7 @@ extern NSString * const kCAWazeTelemetryDidUpdateNotification;
 + (instancetype)shared;
 - (void)start;
 - (void)setGPSFallbackActive:(BOOL)active;
+- (void)sendKeyboardCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)ingestSimulatedSpeed:(NSInteger)speedKmh
                        limit:(NSInteger)limitKmh
                         turn:(NSString *)turn

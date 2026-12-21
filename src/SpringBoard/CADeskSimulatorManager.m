@@ -315,8 +315,7 @@
                                                      userInfo:nil
                                                       repeats:YES];
 
-    NSString *rightDockBid = [[CAAppLauncher shared] isAppInstalled:[CAPrefs shared].rightBundleID]
-        ? [CAPrefs shared].rightBundleID : @"com.waze.iphone";
+    NSString *rightDockBid = [workspace preferredMapBundleID];
     NSArray<NSString *> *quickDockBids = @[
         [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube",
         rightDockBid
@@ -343,6 +342,9 @@
     splitBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.65 blue:0.36 alpha:1.0];
     splitBtn.layer.cornerRadius = 10.0;
     [splitBtn addTarget:self action:@selector(handleDockSplitTapped) forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *splitLP = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockSplitLongPressed:)];
+    splitLP.minimumPressDuration = 0.75;
+    [splitBtn addGestureRecognizer:splitLP];
     [dock addSubview:splitBtn];
     self.dockSplitButton = splitBtn;
 
@@ -376,7 +378,7 @@
     bubble.dockOnRightEdge = YES;
     __weak typeof(self) weakSelf = self;
     bubble.onSingleTap = ^{
-        [weakSelf.deskWorkspace focusOrSplitWithWazeApp];
+        [weakSelf.deskWorkspace focusOrSplitWithPreferredMapApp];
     };
     [stage addSubview:bubble];
     self.deskWazeBubble = bubble;
@@ -390,10 +392,10 @@
     [workspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
                                  right:[CAPrefs shared].rightBundleID];
 
-    if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
+    if ([CAPrefs shared].wazeKeepAliveBackground) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (self.isPresentingSimulator) {
-                [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
+            if (self.isPresentingSimulator && self.deskWorkspace) {
+                [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:[self.deskWorkspace preferredMapBundleID]];
             }
         });
     }
@@ -475,6 +477,12 @@
     [self.deskWorkspace toggleSplitScreen];
 }
 
+- (void)handleDockSplitLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        [self.deskWorkspace presentInlineAppPickerMenu];
+    }
+}
+
 - (void)handleDockHomeTapped {
     [self.deskWorkspace showHomeGrid];
 }
@@ -496,6 +504,7 @@
 
     if (![CACarPlayManager shared].carWorkspace) {
         [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.waze.iphone"];
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.google.Maps"];
         [[CAIPCBridge shared] setGPSFallbackActive:NO];
     }
 

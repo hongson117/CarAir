@@ -15,6 +15,13 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) BOOL showDiagnosticHUD;
 @property (nonatomic, readwrite) BOOL verboseLogging;
 
+@property (nonatomic, readwrite) BOOL onCarKeyboardEnabled;
+@property (nonatomic, readwrite) BOOL restoreLastLayout;
+@property (nonatomic, readwrite) BOOL autoOpenSplitOnConnect;
+@property (nonatomic, readwrite) BOOL autoDimPhoneOnCarPlay;
+@property (nonatomic, readwrite) BOOL carPlayFiveColumnGrid;
+
+@property (nonatomic, copy, readwrite) NSString *preferredMapBundleID;
 @property (nonatomic, readwrite) BOOL wazeBubbleEnabled;
 @property (nonatomic, readwrite) NSInteger wazeBubbleStyle;
 @property (nonatomic, readwrite) CGFloat wazeBubbleScale;
@@ -45,6 +52,21 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     return inst;
 }
 
++ (BOOL)isNavigationBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    NSString *low = bundleID.lowercaseString;
+    return ([low isEqualToString:@"com.waze.iphone"] ||
+            [low isEqualToString:@"com.google.maps"] ||
+            [low isEqualToString:@"com.apple.maps"] ||
+            [low containsString:@"waze"] ||
+            [low containsString:@"vietmap"] ||
+            [low containsString:@"navitel"] ||
+            [low containsString:@"sygic"] ||
+            [low containsString:@"here.mobility"] ||
+            [low containsString:@"osm"] ||
+            [low containsString:@"map"]);
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -64,6 +86,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         @"com.google.ios.youtube",
         @"com.waze.iphone",
         @"com.google.Maps",
+        @"com.apple.Maps",
         @"com.apple.mobilesafari",
         @"com.facebook.Facebook",
         @"com.facebook.Messenger",
@@ -81,32 +104,37 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.prefsFileReadableOnDisk = (loaded != nil);
     NSDictionary *dict = loaded ?: @{};
 
-    // One-time v1.1.0 migration in SpringBoard/Preferences: ensure Waze Mod (com.waze.iphone) is bridged & set as default right map app
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
-    if (canMigrate && (![dict[@"migratedWazeV110"] boolValue] || ![dict[@"migratedCleanVF8V205"] boolValue])) {
+    if (canMigrate && ![dict[@"migratedMultiMapV210"] boolValue]) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
-        if (![dict[@"migratedWazeV110"] boolValue]) {
-            mut[@"migratedWazeV110"] = @YES;
-            if (![mut[@"rightBundleID"] isKindOfClass:[NSString class]] ||
-                [mut[@"rightBundleID"] isEqualToString:@"com.google.Maps"] ||
-                [(NSString *)mut[@"rightBundleID"] length] == 0) {
-                mut[@"rightBundleID"] = @"com.waze.iphone";
-            }
-            NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
-            if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
-                [mset addObjectsFromArray:mut[@"bridgedBundleIDs"]];
-            } else {
-                [mset addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
-            }
-            [mset addObject:@"com.waze.iphone"];
-            [mset addObject:@"com.google.ios.youtube"];
-            mut[@"bridgedBundleIDs"] = mset.array;
+        mut[@"migratedMultiMapV210"] = @YES;
+        mut[@"migratedCleanVF8V205"] = @YES;
+        if (mut[@"showDiagnosticHUD"] == nil) mut[@"showDiagnosticHUD"] = @NO;
+        if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
+
+        NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
+        if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
+            [mset addObjectsFromArray:mut[@"bridgedBundleIDs"]];
+        } else {
+            [mset addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
         }
-        if (![dict[@"migratedCleanVF8V205"] boolValue]) {
-            mut[@"migratedCleanVF8V205"] = @YES;
-            mut[@"showDiagnosticHUD"] = @NO;
-            mut[@"showFloatingDeskButton"] = @NO;
+        [mset addObject:@"com.google.ios.youtube"];
+        [mset addObject:@"com.waze.iphone"];
+        [mset addObject:@"com.google.Maps"];
+        mut[@"bridgedBundleIDs"] = mset.array;
+
+        if (![mut[@"preferredMapBundleID"] isKindOfClass:[NSString class]] ||
+            [(NSString *)mut[@"preferredMapBundleID"] length] == 0) {
+            NSString *curRight = [mut[@"rightBundleID"] isKindOfClass:[NSString class]] ? mut[@"rightBundleID"] : @"";
+            NSString *curLeft = [mut[@"leftBundleID"] isKindOfClass:[NSString class]] ? mut[@"leftBundleID"] : @"";
+            if ([CAPrefs isNavigationBundleID:curRight]) {
+                mut[@"preferredMapBundleID"] = curRight;
+            } else if ([CAPrefs isNavigationBundleID:curLeft]) {
+                mut[@"preferredMapBundleID"] = curLeft;
+            } else {
+                mut[@"preferredMapBundleID"] = @"com.waze.iphone";
+            }
         }
         if ([mut writeToFile:path atomically:YES]) {
             dict = mut;
@@ -141,6 +169,21 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *verb = dict[@"verboseLogging"];
     self.verboseLogging = (verb != nil) ? verb.boolValue : YES;
 
+    NSNumber *onCarKB = dict[@"onCarKeyboardEnabled"];
+    self.onCarKeyboardEnabled = (onCarKB != nil) ? onCarKB.boolValue : YES;
+
+    NSNumber *restLast = dict[@"restoreLastLayout"];
+    self.restoreLastLayout = (restLast != nil) ? restLast.boolValue : YES;
+
+    NSNumber *autoSplit = dict[@"autoOpenSplitOnConnect"];
+    self.autoOpenSplitOnConnect = (autoSplit != nil) ? autoSplit.boolValue : NO;
+
+    NSNumber *autoDim = dict[@"autoDimPhoneOnCarPlay"];
+    self.autoDimPhoneOnCarPlay = (autoDim != nil) ? autoDim.boolValue : NO;
+
+    NSNumber *fiveCol = dict[@"carPlayFiveColumnGrid"];
+    self.carPlayFiveColumnGrid = (fiveCol != nil) ? fiveCol.boolValue : YES;
+
     NSNumber *wbEn = dict[@"wazeBubbleEnabled"];
     self.wazeBubbleEnabled = (wbEn != nil) ? wbEn.boolValue : YES;
 
@@ -174,9 +217,18 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.leftBundleID = ([left isKindOfClass:[NSString class]] && left.length > 0)
         ? left : @"com.google.ios.youtube";
 
+    NSString *prefMap = dict[@"preferredMapBundleID"];
     NSString *right = dict[@"rightBundleID"];
+    if ([prefMap isKindOfClass:[NSString class]] && prefMap.length > 0) {
+        self.preferredMapBundleID = prefMap;
+    } else if ([right isKindOfClass:[NSString class]] && [CAPrefs isNavigationBundleID:right]) {
+        self.preferredMapBundleID = right;
+    } else {
+        self.preferredMapBundleID = @"com.waze.iphone";
+    }
+
     self.rightBundleID = ([right isKindOfClass:[NSString class]] && right.length > 0)
-        ? right : @"com.waze.iphone";
+        ? right : self.preferredMapBundleID;
 
     NSArray *savedApps = dict[@"bridgedBundleIDs"];
     NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSet];
@@ -191,7 +243,52 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     }
     if (self.leftBundleID.length) [set addObject:self.leftBundleID];
     if (self.rightBundleID.length) [set addObject:self.rightBundleID];
+    if (self.preferredMapBundleID.length) [set addObject:self.preferredMapBundleID];
     self.bridgedBundleIDs = set.array;
+}
+
+- (void)selectPreferredMapBundleID:(NSString *)mapBundleID {
+    if (!mapBundleID.length) return;
+    NSString *path = [CAPrefs prefsPath];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+    dict[@"preferredMapBundleID"] = mapBundleID;
+
+    NSString *curLeft = [dict[@"leftBundleID"] isKindOfClass:[NSString class]] ? dict[@"leftBundleID"] : self.leftBundleID;
+    NSString *curRight = [dict[@"rightBundleID"] isKindOfClass:[NSString class]] ? dict[@"rightBundleID"] : self.rightBundleID;
+
+    // Update whichever pane holds the map (defaulting to Right pane) without clobbering YouTube!
+    if ([CAPrefs isNavigationBundleID:curLeft] && ![CAPrefs isNavigationBundleID:curRight]) {
+        dict[@"leftBundleID"] = mapBundleID;
+    } else {
+        dict[@"rightBundleID"] = mapBundleID;
+        if ([curLeft isEqualToString:mapBundleID]) {
+            dict[@"leftBundleID"] = @"com.google.ios.youtube";
+        }
+    }
+
+    NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSetWithArray:self.bridgedBundleIDs ?: @[]];
+    [set addObject:mapBundleID];
+    dict[@"bridgedBundleIDs"] = set.array;
+
+    [dict writeToFile:path atomically:YES];
+    [self reload];
+    notify_post("com.carair.prefs.changed");
+}
+
+- (void)saveLastActiveSplitLeft:(NSString *)leftBid right:(NSString *)rightBid {
+    if (!self.restoreLastLayout || !leftBid.length || !rightBid.length) return;
+    if ([leftBid isEqualToString:self.leftBundleID] && [rightBid isEqualToString:self.rightBundleID]) return;
+    NSString *path = [CAPrefs prefsPath];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+    dict[@"leftBundleID"] = leftBid;
+    dict[@"rightBundleID"] = rightBid;
+    if ([CAPrefs isNavigationBundleID:rightBid]) {
+        dict[@"preferredMapBundleID"] = rightBid;
+    } else if ([CAPrefs isNavigationBundleID:leftBid]) {
+        dict[@"preferredMapBundleID"] = leftBid;
+    }
+    [dict writeToFile:path atomically:YES];
+    [self reload];
 }
 
 - (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose {
@@ -225,6 +322,10 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         dict[key] = value;
     } else {
         [dict removeObjectForKey:key];
+    }
+    if ([key isEqualToString:@"rightBundleID"] && [value isKindOfClass:[NSString class]] &&
+        [CAPrefs isNavigationBundleID:value]) {
+        dict[@"preferredMapBundleID"] = value;
     }
     [dict writeToFile:path atomically:YES];
     [self reload];

@@ -15,6 +15,8 @@
 @property (nonatomic, strong) UIButton *retryButton;
 @property (nonatomic, assign) CGRect lastAppliedLogicalFrame;
 @property (nonatomic, assign) NSUInteger loadGeneration;
+@property (nonatomic, assign) NSUInteger crashRecoveryCount;
+@property (nonatomic, assign) NSTimeInterval firstCrashRecoveryAt;
 @end
 
 @implementation CASceneHostView
@@ -101,6 +103,7 @@
 
 - (void)handleRetryTapped {
     if (self.bundleID.length) {
+        self.crashRecoveryCount = 0;
         NSString *bid = self.bundleID;
         [self teardownHostedSceneAndRestore:NO];
         [self loadAppWithBundleID:bid];
@@ -114,6 +117,11 @@
         return;
     }
 
+    if (![self.bundleID isEqualToString:bundleID]) {
+        self.crashRecoveryCount = 0;
+        self.firstCrashRecoveryAt = 0;
+    }
+
     [self teardownHostedSceneAndRestore:YES];
     self.bundleID = bundleID;
     self.loadGeneration++;
@@ -124,6 +132,7 @@
     self.statusLabel.text = [NSString stringWithFormat:@"Đang mở %@...", appName];
     self.retryButton.hidden = YES;
     self.placeholderOverlay.hidden = NO;
+    self.placeholderOverlay.alpha = 1.0;
     [self.spinner startAnimating];
 
     __weak typeof(self) weakSelf = self;
@@ -146,6 +155,10 @@
     if (!scene || !scene.isValid) return;
     self.hostedScene = scene;
     self.lastAppliedLogicalFrame = CGRectZero;
+
+    if ([scene respondsToSelector:@selector(addObserver:)]) {
+        @try { [scene addObserver:self]; } @catch (__unused NSException *e) {}
+    }
 
     UIScenePresentationManager *pm = [scene respondsToSelector:@selector(uiPresentationManager)]
         ? [scene uiPresentationManager] : nil;
@@ -198,7 +211,6 @@
 
     [self refreshSceneGeometryForce:YES];
 
-    // Hide loading overlay smoothly once attached
     [UIView animateWithDuration:0.20 animations:^{
         self.placeholderOverlay.alpha = 0.0;
     } completion:^(__unused BOOL finished) {
@@ -208,8 +220,56 @@
         }
     }];
 
-    CALogInfo(@"SCENE", @"Attached presenter %@ to scene %@ (paneBounds=%@)",
-              presID, scene.identifier, NSStringFromCGRect(self.bounds));
+    CALogInfo(@"SCENE", @"Attached presenter %@ to scene %@ (paneBounds=%@, logical=%@)",
+              presID, scene.identifier, NSStringFromCGRect(self.bounds), NSStringFromCGRect(self.lastAppliedLogicalFrame));
+}
+
+#pragma mark - FBSceneObserver Auto-Recovery (EthanArbuckle/carplay-cast & SplitCarPlay Inspired)
+
+- (void)sceneDidInvalidate:(FBScene *)scene {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!scene || scene != self.hostedScene) return;
+        NSString *deadBid = self.bundleID;
+        if (!deadBid.length || self.hidden || !self.window) return;
+
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if ((now - self.firstCrashRecoveryAt) > 30.0) {
+            self.crashRecoveryCount = 0;
+            self.firstCrashRecoveryAt = now;
+        }
+
+        [self teardownHostedSceneAndRestore:NO];
+        self.bundleID = deadBid;
+        NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:deadBid];
+
+        if (self.crashRecoveryCount < 2) {
+            self.crashRecoveryCount++;
+            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted FBScene invalidated for %@ — auto-recovering (%lu/2)...",
+                      deadBid, (unsigned long)self.crashRecoveryCount);
+            self.placeholderOverlay.hidden = NO;
+            self.placeholderOverlay.alpha = 1.0;
+            self.retryButton.hidden = YES;
+            self.statusLabel.text = [NSString stringWithFormat:@"%@ vừa thoát, đang tự mở lại...", appName];
+            [self.spinner startAnimating];
+
+            NSUInteger gen = ++self.loadGeneration;
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf.loadGeneration != gen || strongSelf.hidden) return;
+                NSString *relaunchBid = strongSelf.bundleID;
+                strongSelf.bundleID = nil;
+                [strongSelf loadAppWithBundleID:relaunchBid];
+            });
+        } else {
+            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted FBScene invalidated 3x within 30s for %@ — waiting for manual retry.", deadBid);
+            [self.spinner stopAnimating];
+            self.placeholderOverlay.hidden = NO;
+            self.placeholderOverlay.alpha = 1.0;
+            self.statusLabel.text = [NSString stringWithFormat:@"%@ đã đóng", appName];
+            self.retryButton.hidden = NO;
+        }
+    });
 }
 
 - (void)layoutSubviews {
@@ -226,8 +286,6 @@
     CGFloat scale = [CAPrefs shared].contentScale;
     if (scale < 0.65 || scale > 1.15) scale = 0.85;
 
-    // Enforce >=375x460pt minimum logical phone viewport across all split ratios (60:40, 70:30) and compact/ultrawide
-    // Wireless CarPlay head-units (e.g. 800x480, 1280x720@2x = 640x360pt, 1280x480 ultrawide) so Waze Mod & YouTube never collapse!
     CGFloat maxScaleW = b.size.width / 375.0;
     CGFloat maxScaleH = b.size.height / 460.0;
     CGFloat effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
@@ -237,7 +295,6 @@
     CGFloat logicalH = round(b.size.height / effScale);
     CGRect logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
 
-    // Position and scale the _UIScenePresentationView cleanly in view center
     self.presentationView.transform = CGAffineTransformIdentity;
     self.presentationView.bounds = logicalFrame;
     self.presentationView.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
@@ -251,8 +308,6 @@
     FBSDisplayConfiguration *disp = self.targetDisplayConfiguration
         ?: [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
 
-    // Use Portrait (1) coordinate orientation with setScreenBoundsIgnoresSceneOrientation:YES & setEnhancedWindowingEnabled:YES
-    // so client UIKit renders upright {0, 0, logicalW, logicalH} without double-90-degree layer rotation!
     UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
 
     [[CAAppLauncher shared] registerHostedScene:self.hostedScene
@@ -286,6 +341,9 @@
     if (self.hostedScene) {
         FBScene *oldScene = self.hostedScene;
         self.hostedScene = nil;
+        if ([oldScene respondsToSelector:@selector(removeObserver:)]) {
+            @try { [oldScene removeObserver:self]; } @catch (__unused NSException *e) {}
+        }
         [[CAAppLauncher shared] unregisterHostedScene:oldScene restoreToMainScreen:restore];
     }
     self.lastAppliedLogicalFrame = CGRectZero;

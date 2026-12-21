@@ -97,7 +97,7 @@ extern char **environ;
     [card addSubview:titleLbl];
 
     UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v2.0.7 • VF8 Ready";
+    badgeLbl.text = @"v2.1.0 • VF8 Ready";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
@@ -111,7 +111,7 @@ extern char **environ;
     subLbl.numberOfLines = 2;
     NSString *leftName = [self friendlyAppNameForBundleID:[CAPrefs shared].leftBundleID];
     NSString *rightName = [self friendlyAppNameForBundleID:[CAPrefs shared].rightBundleID];
-    subLbl.text = [NSString stringWithFormat:@"Chia đôi CarPlay (%@ + %@)\nBong bóng tốc độ Waze & Log đa tiến trình",
+    subLbl.text = [NSString stringWithFormat:@"Chia đôi CarPlay (%@ + %@)\nBản đồ Waze / Google Maps, Bàn phím xe & Bong bóng tốc độ",
                    leftName, rightName];
     subLbl.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
     subLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
@@ -155,6 +155,29 @@ extern char **environ;
             [self reloadSpecifiers];
         }
     }
+}
+
+- (id)readPreferredMapSegment:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    NSString *mapBid = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+    if ([mapBid isEqualToString:@"com.waze.iphone"] ||
+        [mapBid isEqualToString:@"com.google.Maps"] ||
+        [mapBid isEqualToString:@"com.apple.Maps"]) {
+        return mapBid;
+    }
+    return @"custom";
+}
+
+- (void)setPreferredMapSegment:(id)value specifier:(__unused PSSpecifier *)specifier {
+    if (![value isKindOfClass:[NSString class]]) return;
+    NSString *mapBid = (NSString *)value;
+    if ([mapBid isEqualToString:@"custom"]) {
+        [self openRightAppPicker];
+        return;
+    }
+    [[CAPrefs shared] selectPreferredMapBundleID:mapBid];
+    [self reloadSpecifiers];
+    [self setupBrandHeaderView];
 }
 
 - (NSString *)readSplitPercentString:(__unused PSSpecifier *)specifier {

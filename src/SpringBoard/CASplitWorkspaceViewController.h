@@ -25,15 +25,26 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 @property (nonatomic, copy, readonly) NSString *leftBundleID;
 @property (nonatomic, copy, readonly) NSString *rightBundleID;
 @property (nonatomic, assign, readonly) CGFloat splitRatio;
+@property (nonatomic, assign, readonly, getter=isOnCarKeyboardVisible) BOOL onCarKeyboardVisible;
 
+- (NSString *)preferredMapBundleID;
+- (void)selectAndApplyPreferredMapBundleID:(NSString *)mapBundleID;
 - (void)showHomeGrid;
 - (void)openSingleApp:(NSString *)bundleID;
 - (void)openSplitScreenWithLeft:(NSString *)leftBundleID right:(NSString *)rightBundleID;
+- (void)focusOrSplitWithPreferredMapApp;
 - (void)focusOrSplitWithWazeApp;
 - (void)toggleSplitScreen;
 - (void)swapSplitPanes;
 - (void)cycleSplitRatio;
 - (void)applySplitRatio:(CGFloat)ratio animated:(BOOL)animated;
+- (void)presentInlineAppPickerMenu;
+- (void)dismissInlinePicker;
+- (BOOL)isBundleIDCurrentlyVisible:(NSString *)bundleID;
+- (void)showOnCarKeyboardForBundleID:(NSString *)bundleID previewText:(NSString *)previewText;
+- (void)updateOnCarKeyboardPreviewForBundleID:(NSString *)bundleID text:(NSString *)text;
+- (void)hideOnCarKeyboardForBundleID:(NSString *)bundleID;
+- (void)toggleManualOnCarKeyboard;
 - (void)teardownAllHostedScenesAndRestore:(BOOL)restore;
 
 @end

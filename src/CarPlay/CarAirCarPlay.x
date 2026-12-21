@@ -95,6 +95,44 @@ static DBDashboard *CAResolveActiveDashboard(void) {
     return nil;
 }
 
+// Safely extracts bundleIdentifier from DBApplicationLaunchInfo, DBApplication, DBApplicationInfo, SBIcon, or DBAppDockButton!
+// Prevents -[DBApplicationLaunchInfo bundleIdentifier]: unrecognized selector on iOS 16 CarPlay auto-launch!
+static NSString *CABundleIDFromDashboardObject(id obj) {
+    if (!obj) return nil;
+    if ([obj isKindOfClass:[NSString class]]) {
+        return [(NSString *)obj length] > 0 ? (NSString *)obj : nil;
+    }
+    if ([obj respondsToSelector:@selector(bundleIdentifier)]) {
+        id bid = [obj performSelector:@selector(bundleIdentifier)];
+        if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] > 0) return bid;
+    }
+    SEL appSel = NSSelectorFromString(@"application");
+    if ([obj respondsToSelector:appSel]) {
+        id app = ((id (*)(id, SEL))objc_msgSend)(obj, appSel);
+        if (app && app != obj) {
+            NSString *b = CABundleIDFromDashboardObject(app);
+            if (b.length) return b;
+        }
+    }
+    SEL infoSel = NSSelectorFromString(@"applicationInfo");
+    if ([obj respondsToSelector:infoSel]) {
+        id info = ((id (*)(id, SEL))objc_msgSend)(obj, infoSel);
+        if (info && info != obj) {
+            NSString *b = CABundleIDFromDashboardObject(info);
+            if (b.length) return b;
+        }
+    }
+    if ([obj respondsToSelector:@selector(applicationBundleID)]) {
+        id bid = [obj performSelector:@selector(applicationBundleID)];
+        if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] > 0) return bid;
+    }
+    if ([obj respondsToSelector:@selector(leafIdentifier)]) {
+        id bid = [obj performSelector:@selector(leafIdentifier)];
+        if ([bid isKindOfClass:[NSString class]] && [(NSString *)bid length] > 0) return bid;
+    }
+    return nil;
+}
+
 static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
     DBDashboard *d = dash ?: CAResolveActiveDashboard();
     CGRect fullBounds = CGRectMake(0, 0, 800, 480);
@@ -147,8 +185,8 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
-        // Primary content frame source (matches CBCarPlay16 displayFrameForEngine:):
-        // [[[dashboard rootViewController] homeViewController] view] converted to window coordinates!
+        // Primary content frame source: homeViewController.view (when unscaled) or rootViewController.contentView
+        // so transient 0.9x icon-launch zoom animations on homeVC never shrink CarAir's contentFrame!
         BOOL gotHomeFrame = NO;
         DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
             ? [d rootViewController] : nil;
@@ -156,9 +194,17 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
         if (rootVC && [rootVC respondsToSelector:homeVCSel]) {
             UIViewController *homeVC = ((id (*)(id, SEL))objc_msgSend)(rootVC, homeVCSel);
             if ([homeVC isKindOfClass:[UIViewController class]] && homeVC.isViewLoaded && homeVC.view) {
-                CGRect hf = homeVC.view.window
-                    ? [homeVC.view convertRect:homeVC.view.bounds toView:nil]
-                    : homeVC.view.frame;
+                UIView *hv = homeVC.view;
+                CGRect hf = CGRectZero;
+                if (CGAffineTransformIsIdentity(hv.transform)) {
+                    hf = hv.window ? [hv convertRect:hv.bounds toView:nil] : hv.frame;
+                } else if (hv.superview && hv.window) {
+                    CGRect rawBounds = CGRectMake(hv.center.x - hv.bounds.size.width * 0.5,
+                                                  hv.center.y - hv.bounds.size.height * 0.5,
+                                                  hv.bounds.size.width,
+                                                  hv.bounds.size.height);
+                    hf = [hv.superview convertRect:rawBounds toView:nil];
+                }
                 if (hf.size.width > 100 && hf.size.height > 100) {
                     contentFrame = hf;
                     gotHomeFrame = YES;
@@ -342,6 +388,27 @@ static void CARequestToggleSplitFromCarPlay(DBDashboard *dash, NSString *source)
     });
 }
 
+static void CARequestOpenSplitWithAppFromCarPlay(NSString *bundleID, DBDashboard *dash, NSString *source) {
+    if (!bundleID.length || ![CAPrefs shared].enabled) return;
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    NSString *metrics = CABuildDashboardMetricsPayload(d);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_OPEN_SPLIT %@ (via %@) | %@", bundleID, source, metrics);
+    CADeactivateNativeCarPlaySceneIfNeeded(d, ^{
+        CARefreshCarPlayDockForBundleID(d, bundleID);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_OPEN_SPLIT|%@|%@", bundleID, metrics]);
+    });
+}
+
+static void CARequestQuickPickerFromCarPlay(DBDashboard *dash, NSString *source) {
+    if (![CAPrefs shared].enabled) return;
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    NSString *metrics = CABuildDashboardMetricsPayload(d);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_SPLIT_PICKER (via %@) | %@", source, metrics);
+    CADeactivateNativeCarPlaySceneIfNeeded(d, ^{
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_PICKER|%@", metrics]);
+    });
+}
+
 #pragma mark - CarPlay Application Library Reconciliation (Dynamically Injects Non-CarPlay iPhone Apps!)
 
 static CRCarPlayAppDeclaration *CABuildSyntheticDeclaration(NSString *bundleID, NSString *path) {
@@ -425,6 +492,8 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 @interface CACarPlayDockTarget : NSObject
 + (instancetype)shared;
 - (void)handleDockSplitButtonTapped;
+- (void)handleDockSplitButtonLongPressed:(UILongPressGestureRecognizer *)gr;
+- (void)handleHomeIconLongPressed:(UILongPressGestureRecognizer *)gr;
 @end
 
 @implementation CACarPlayDockTarget
@@ -437,6 +506,20 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 - (void)handleDockSplitButtonTapped {
     CARequestToggleSplitFromCarPlay(gCurrentDashboard, @"CarPlayDockButton");
 }
+- (void)handleDockSplitButtonLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        CARequestQuickPickerFromCarPlay(gCurrentDashboard, @"CarPlayDockLongPress");
+    }
+}
+- (void)handleHomeIconLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    UIView *iconView = gr.view;
+    id icon = (iconView && [iconView respondsToSelector:@selector(icon)]) ? [iconView performSelector:@selector(icon)] : nil;
+    NSString *bid = CABundleIDFromDashboardObject(icon);
+    if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+        CARequestOpenSplitWithAppFromCarPlay(bid, gCurrentDashboard, @"CarPlayIconLongPress");
+    }
+}
 @end
 
 static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewController *statusBarVC) {
@@ -446,6 +529,7 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
     if (!btn) {
         btn = [UIButton buttonWithType:UIButtonTypeSystem];
         btn.tag = kCACarPlayDockSplitBtnTag;
+        btn.exclusiveTouch = YES;
         [btn setTitle:@"◫" forState:UIControlStateNormal];
         [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         btn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
@@ -455,8 +539,13 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
         [btn addTarget:[CACarPlayDockTarget shared]
                 action:@selector(handleDockSplitButtonTapped)
       forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                                            initWithTarget:[CACarPlayDockTarget shared]
+                                                    action:@selector(handleDockSplitButtonLongPressed:)];
+        lp.minimumPressDuration = 0.80;
+        [btn addGestureRecognizer:lp];
         [statusBarVC.view addSubview:btn];
-        CALogInfo(@"CARPLAY", @"Injected Split-Screen ◫ button into real CarPlay.app DBRootStatusBarViewController (%@)",
+        CALogInfo(@"CARPLAY", @"Injected Split-Screen ◫ button (tap=split, hold=Waze/GMaps picker) into DBRootStatusBarViewController (%@)",
                   NSStringFromCGRect(statusBarVC.view.bounds));
     }
     gActiveDockSplitButton = btn;
@@ -567,9 +656,19 @@ static void CAStartCarPlayAppUDPListener(void) {
                             : @"0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM";
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_OPEN %@", bid);
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_OPEN|%@|%@", bid, m]);
+                    } else if ([sub isEqualToString:@"OPEN_SPLIT"] && parts.count >= 3) {
+                        NSString *bid = parts[2];
+                        NSString *m = (parts.count >= 4)
+                            ? [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@"|"]
+                            : @"0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM";
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_OPEN_SPLIT %@", bid);
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_OPEN_SPLIT|%@|%@", bid, m]);
                     } else if ([sub isEqualToString:@"TAP_SPLIT"]) {
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_SPLIT_TOGGLE");
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_TOGGLE|%@", simMetrics]);
+                    } else if ([sub isEqualToString:@"TAP_PICKER"]) {
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_SPLIT_PICKER");
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_PICKER|%@", simMetrics]);
                     } else if ([sub isEqualToString:@"TAP_HOME"]) {
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_HOME");
                         CASendToSpringBoard(@"CP_HOME");
@@ -684,8 +783,8 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 
 %hook DBEnvironmentConfiguration
 
-- (CRCarPlayAppPolicy *)policyForApplicationInfo:(DBApplicationInfo *)appInfo {
-    NSString *bid = (appInfo && [appInfo respondsToSelector:@selector(bundleIdentifier)]) ? [appInfo bundleIdentifier] : nil;
+- (CRCarPlayAppPolicy *)policyForApplicationInfo:(id)appInfo {
+    NSString *bid = CABundleIDFromDashboardObject(appInfo);
     return CAApplyBridgedPolicyInCarPlay(%orig, bid);
 }
 
@@ -755,13 +854,8 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 
 - (BOOL)isIconVisible:(id)icon {
     if ([CAPrefs shared].enabled && icon) {
-        NSString *bid = nil;
-        if ([icon respondsToSelector:@selector(applicationBundleID)]) {
-            bid = [icon performSelector:@selector(applicationBundleID)];
-        } else if ([icon respondsToSelector:@selector(leafIdentifier)]) {
-            bid = [icon performSelector:@selector(leafIdentifier)];
-        }
-        if ([bid isKindOfClass:[NSString class]] && [[CAPrefs shared] isAppBridged:bid]) {
+        NSString *bid = CABundleIDFromDashboardObject(icon);
+        if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
             return YES;
         }
     }
@@ -792,18 +886,46 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 
 #pragma mark - Icon Tap, Dock Tap, Split Button & Home Button Hooks Inside CarPlay.app
 
+#pragma mark - 5-Column Widescreen Grid & Long-Press Split Gesture (EthanArbuckle/carplay-cast Referenced)
+
+%hook SBIconListGridLayoutConfiguration
+
+- (NSUInteger)numberOfPortraitColumns {
+    NSUInteger orig = %orig;
+    if ([CAPrefs shared].enabled && [CAPrefs shared].carPlayFiveColumnGrid && orig == 4) {
+        return 5;
+    }
+    return orig;
+}
+
+%end
+
+%hook SBIconView
+
+- (void)setIcon:(id)icon {
+    %orig;
+    if (![CAPrefs shared].enabled) return;
+    static const void *kCALongPressInstalledKey = &kCALongPressInstalledKey;
+    if (!objc_getAssociatedObject(self, kCALongPressInstalledKey)) {
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                                            initWithTarget:[CACarPlayDockTarget shared]
+                                                    action:@selector(handleHomeIconLongPressed:)];
+        lp.minimumPressDuration = 0.95;
+        lp.cancelsTouchesInView = YES;
+        [self addGestureRecognizer:lp];
+        objc_setAssociatedObject(self, kCALongPressInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+%end
+
 %hook SBHIconManager
 
 - (void)iconTapped:(id)iconView {
     if ([CAPrefs shared].enabled && iconView) {
         id icon = [iconView respondsToSelector:@selector(icon)] ? [iconView performSelector:@selector(icon)] : nil;
-        NSString *bid = nil;
-        if (icon && [icon respondsToSelector:@selector(applicationBundleID)]) {
-            bid = [icon performSelector:@selector(applicationBundleID)];
-        } else if (icon && [icon respondsToSelector:@selector(leafIdentifier)]) {
-            bid = [icon performSelector:@selector(leafIdentifier)];
-        }
-        if ([bid isKindOfClass:[NSString class]] && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+        NSString *bid = CABundleIDFromDashboardObject(icon);
+        if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
             CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"SBHIconManager");
             return;
         }
@@ -820,9 +942,8 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 
 - (void)_dockButtonPressed:(id)sender {
     if ([CAPrefs shared].enabled && sender) {
-        NSString *bid = [sender respondsToSelector:@selector(bundleIdentifier)]
-            ? [sender performSelector:@selector(bundleIdentifier)] : nil;
-        if ([bid isKindOfClass:[NSString class]] && bid.length) {
+        NSString *bid = CABundleIDFromDashboardObject(sender);
+        if (bid.length) {
             if ([[CAPrefs shared] isAppBridged:bid]) {
                 CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"DBAppDock");
                 return;
@@ -951,8 +1072,9 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
     CASendDashboardAttach(self, @"viewAreaDidChange");
 }
 
-- (BOOL)preflightRequiredForApplicationInfo:(DBApplicationInfo *)appInfo {
-    if ([CAPrefs shared].enabled && appInfo && [[CAPrefs shared] isAppBridged:[appInfo bundleIdentifier]]) {
+- (BOOL)preflightRequiredForApplicationInfo:(id)appInfo {
+    NSString *bid = CABundleIDFromDashboardObject(appInfo);
+    if ([CAPrefs shared].enabled && bid.length && [[CAPrefs shared] isAppBridged:bid]) {
         return NO;
     }
     return %orig;
@@ -967,8 +1089,8 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
     %orig;
 }
 
-- (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url {
-    NSString *bid = appInfo ? [appInfo bundleIdentifier] : nil;
+- (void)_launchAppWithInfo:(id)appOrLaunchInfo forURL:(NSURL *)url {
+    NSString *bid = CABundleIDFromDashboardObject(appOrLaunchInfo);
     if ([CAPrefs shared].enabled && bid.length) {
         if ([[CAPrefs shared] isAppBridged:bid]) {
             CARequestOpenBridgedAppFromCarPlay(bid, self, @"_launchAppWithInfo");
@@ -1063,7 +1185,7 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.0.7 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.1.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

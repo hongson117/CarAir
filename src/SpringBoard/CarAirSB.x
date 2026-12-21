@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <notify.h>
 #import "CALogger.h"
 #import "CAPrefs.h"
 #import "CAPrivateHeaders.h"
@@ -19,13 +20,14 @@
     [[CAIPCBridge shared] start];
     [[CACarPlayManager shared] start];
     [[CAHeadUnitServer shared] start];
-    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.0.7 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wirelessAutoResume=%d).",
+        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.1.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, map=%@, wazeBubble=%d, onCarKB=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
               [CAPrefs shared].rightBundleID,
+              [CAPrefs shared].preferredMapBundleID,
               [CAPrefs shared].wazeBubbleEnabled,
-              [CAPrefs shared].wirelessAutoResume);
+              [CAPrefs shared].onCarKeyboardEnabled);
     [CARuntimeDumper registerNotifications];
     [[CADeskSimulatorManager shared] start];
 }
@@ -202,6 +204,40 @@ static CRCarPlayAppPolicy *CAApplySBBridgedCarPlayPolicy(CRCarPlayAppPolicy *pol
 
 %end
 
+// EthanArbuckle/carplay-cast & CBDisplayBlankHook technique:
+// 1.0s after SpringBoard blanks the physical iPhone screen on lock ("com.apple.springboard.hasBlankedScreen" == 1),
+// the OLED/LCD backlight has powered completely OFF (backlightFactor == 0.0, zero battery/heat). Calling
+// BKSDisplayServicesSetScreenBlanked(0) unblanks ONLY the GPU/OpenGL/Metal display render pipeline in the background
+// while keeping the physical screen pitch black!
+static void CAInstallPostLockRenderUnblankGuard(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        void (*setBlankedFn)(int) = (void (*)(int))dlsym(RTLD_DEFAULT, "BKSDisplayServicesSetScreenBlanked");
+        float (*getBacklightFn)(void) = (float (*)(void))dlsym(RTLD_DEFAULT, "BKSHIDServicesGetBacklightFactor");
+        if (!setBlankedFn) return;
+
+        static int sBlankToken = 0;
+        notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &sBlankToken, dispatch_get_main_queue(), ^(int tok) {
+            uint64_t state = 0;
+            notify_get_state(tok, &state);
+            if (state != 1) return;
+            if (![CAPrefs shared].enabled || ![CAPrefs shared].keepAliveWhenLocked) return;
+            if (![[CACarPlayManager shared] hasActiveCarPlayOrHeadUnitSession]) return;
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (![CAPrefs shared].enabled || ![CAPrefs shared].keepAliveWhenLocked) return;
+                if (![[CACarPlayManager shared] hasActiveCarPlayOrHeadUnitSession]) return;
+                float bl = getBacklightFn ? getBacklightFn() : 0.0f;
+                if (bl < 0.05f) {
+                    setBlankedFn(0);
+                    CALogInfo(@"CARPLAY", @"[LOCK-GPU] Unblanked background GPU render pipeline while physical iPhone backlight remains OFF (factor=%.2f).", bl);
+                }
+            });
+        });
+    });
+}
+
 %ctor {
     @autoreleasepool {
         dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
@@ -211,7 +247,8 @@ static CRCarPlayAppPolicy *CAApplySBBridgedCarPlayPolicy(CRCarPlayAppPolicy *pol
         CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALogInfo(@"BOOT", @"CarAirSB v2.0.7 initialized SpringBoard UIRootSceneWindow host + USB PC Head-Unit server.");
+        CAInstallPostLockRenderUnblankGuard();
+        CALogInfo(@"BOOT", @"CarAirSB v2.1.0 initialized SpringBoard UIRootSceneWindow host + USB PC Head-Unit server.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{

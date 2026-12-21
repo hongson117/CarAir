@@ -1,6 +1,8 @@
 #import "CASplitWorkspaceViewController.h"
 #import "CASceneHostView.h"
+#import "CAOnCarKeyboardView.h"
 #import "CAAppLauncher.h"
+#import "CAIPCBridge.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
 
@@ -10,6 +12,7 @@
 @property (nonatomic, copy, readwrite) NSString *leftBundleID;
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
 @property (nonatomic, assign, readwrite) CGFloat splitRatio;
+@property (nonatomic, assign, readwrite, getter=isOnCarKeyboardVisible) BOOL onCarKeyboardVisible;
 
 // Home Grid
 @property (nonatomic, strong) UIView *homeGridContainer;
@@ -19,18 +22,18 @@
 @property (nonatomic, strong) CASceneHostView *leftPane;
 @property (nonatomic, strong) CASceneHostView *rightPane;
 
-// Divider & Controls
+// Minimal Divider Seam (drag to resize 25%–75%, double-tap to swap, long-press for Map/App Quick Sheet)
 @property (nonatomic, strong) UIView *dividerTouchBar;
 @property (nonatomic, strong) UIView *dividerLine;
-@property (nonatomic, strong) UIView *controlPill;
-@property (nonatomic, strong) UIButton *swapButton;
-@property (nonatomic, strong) UIButton *ratioButton;
-@property (nonatomic, strong) UIButton *pickerButton;
 @property (nonatomic, assign) CGFloat panStartRatio;
 
-// Inline App Picker Modal
+// Inline Quick Map & App Picker Sheet
 @property (nonatomic, strong) UIView *pickerBackdrop;
 @property (nonatomic, assign) BOOL pickingRightSide;
+
+// On-Car Touch Keyboard (Avangelista/CarTube inspired)
+@property (nonatomic, strong) CAOnCarKeyboardView *onCarKeyboard;
+@property (nonatomic, copy) NSString *keyboardTargetBundleID;
 @end
 
 @implementation CASplitWorkspaceViewController
@@ -40,13 +43,52 @@
 }
 
 - (NSString *)preferredMapBundleID {
+    NSString *prefMap = [CAPrefs shared].preferredMapBundleID;
+    if (prefMap.length && [[CAAppLauncher shared] isAppInstalled:prefMap]) {
+        return prefMap;
+    }
     NSString *prefRight = [CAPrefs shared].rightBundleID;
-    if (prefRight.length && [[CAAppLauncher shared] isAppInstalled:prefRight]) {
+    if (prefRight.length && [[CAAppLauncher shared] isAppInstalled:prefRight] &&
+        [CAPrefs isNavigationBundleID:prefRight]) {
         return prefRight;
     }
     if ([[CAAppLauncher shared] isAppInstalled:@"com.waze.iphone"]) return @"com.waze.iphone";
     if ([[CAAppLauncher shared] isAppInstalled:@"com.google.Maps"]) return @"com.google.Maps";
     return @"com.apple.Maps";
+}
+
+- (void)selectAndApplyPreferredMapBundleID:(NSString *)mapBundleID {
+    if (!mapBundleID.length || ![[CAAppLauncher shared] isAppInstalled:mapBundleID]) return;
+    [[CAPrefs shared] selectPreferredMapBundleID:mapBundleID];
+
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        if ([CAPrefs isNavigationBundleID:self.leftBundleID] && ![CAPrefs isNavigationBundleID:self.rightBundleID]) {
+            self.leftBundleID = mapBundleID;
+            [self.leftPane loadAppWithBundleID:mapBundleID];
+        } else {
+            self.rightBundleID = mapBundleID;
+            if ([self.leftBundleID isEqualToString:mapBundleID]) {
+                self.leftBundleID = @"com.google.ios.youtube";
+                [self.leftPane loadAppWithBundleID:self.leftBundleID];
+            }
+            [self.rightPane loadAppWithBundleID:mapBundleID];
+        }
+        [[CAPrefs shared] saveLastActiveSplitLeft:self.leftBundleID right:self.rightBundleID];
+    } else if (self.mode == CAWorkspaceModeSingleApp && [CAPrefs isNavigationBundleID:self.activeSingleBundleID]) {
+        [self openSingleApp:mapBundleID];
+    } else {
+        self.rightBundleID = mapBundleID;
+    }
+
+    if ([CAPrefs shared].wazeKeepAliveBackground) {
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:mapBundleID];
+    }
+
+    CALogInfo(@"SPLIT", @"Selected preferred Map app -> %@ (mode=%ld, Left=%@, Right=%@)",
+              mapBundleID, (long)self.mode, self.leftBundleID, self.rightBundleID);
+    if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
+        [self.delegate splitWorkspaceDidUpdateState:self];
+    }
 }
 
 - (void)viewDidLoad {
@@ -56,10 +98,13 @@
 
     _splitRatio = [CAPrefs shared].splitRatio;
     _leftBundleID = [CAPrefs shared].leftBundleID;
-    _rightBundleID = [self preferredMapBundleID];
+    _rightBundleID = [[CAAppLauncher shared] isAppInstalled:[CAPrefs shared].rightBundleID]
+        ? [CAPrefs shared].rightBundleID : [self preferredMapBundleID];
+    _pickingRightSide = YES;
 
     [self buildHomeGridUI];
     [self buildScenePanesUI];
+    [self buildOnCarKeyboardUI];
     [self showHomeGrid];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -83,18 +128,38 @@
     CGFloat newRatio = [CAPrefs shared].splitRatio;
     BOOL ratioChanged = (fabs(newRatio - self.splitRatio) > 0.005);
     self.splitRatio = newRatio;
+
+    NSString *newLeft = [CAPrefs shared].leftBundleID;
+    NSString *newRight = [CAPrefs shared].rightBundleID;
+
     [self reloadHomeGridIcons];
-    if (self.mode == CAWorkspaceModeSplitScreen || self.mode == CAWorkspaceModeSingleApp) {
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        BOOL appsChanged = NO;
+        if (newLeft.length && ![newLeft isEqualToString:self.leftBundleID] && [[CAAppLauncher shared] isAppInstalled:newLeft]) {
+            self.leftBundleID = newLeft;
+            [self.leftPane loadAppWithBundleID:newLeft];
+            appsChanged = YES;
+        }
+        if (newRight.length && ![newRight isEqualToString:self.rightBundleID] && [[CAAppLauncher shared] isAppInstalled:newRight]) {
+            self.rightBundleID = newRight;
+            [self.rightPane loadAppWithBundleID:newRight];
+            appsChanged = YES;
+        }
         if (ratioChanged) {
             [self layoutWorkspaceAnimated:YES];
-        } else {
+        } else if (!appsChanged) {
             [self.leftPane refreshSceneGeometryForce:YES];
             [self.rightPane refreshSceneGeometryForce:YES];
         }
+    } else if (self.mode == CAWorkspaceModeSingleApp) {
+        [self.leftPane refreshSceneGeometryForce:YES];
+    }
+    if (![CAPrefs shared].onCarKeyboardEnabled && self.onCarKeyboardVisible) {
+        [self hideOnCarKeyboardForBundleID:nil];
     }
 }
 
-#pragma mark - Clean OEM Home Grid (Zero Clutter Banners)
+#pragma mark - Clean OEM Home Grid (5-Column Widescreen Ready)
 
 - (void)buildHomeGridUI {
     _homeGridContainer = [[UIView alloc] initWithFrame:self.view.bounds];
@@ -120,32 +185,37 @@
     }
 
     NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
-    CGFloat w = MAX(self.view.bounds.size.width, 520.0);
-    CGFloat h = MAX(self.view.bounds.size.height, 320.0);
-    NSInteger cols = (w >= 640.0) ? 5 : 4;
-    CGFloat cellW = floor((w - 28.0) / cols);
-    CGFloat cellH = MAX(110.0, floor((h - 24.0) * 0.48));
+    CGFloat w = MAX(self.view.bounds.size.width, 360.0);
+    CGFloat h = MAX(self.view.bounds.size.height, 260.0);
+    NSInteger cols = ([CAPrefs shared].carPlayFiveColumnGrid && w >= 380.0) ? 5 : 4;
+    CGFloat cellW = floor((w - 20.0) / cols);
+    CGFloat cellH = MAX(92.0, floor((h - 16.0) * 0.48));
+    CGFloat iconSide = MIN(56.0, MAX(44.0, cellH - 36.0));
 
     for (NSUInteger i = 0; i < apps.count; i++) {
         CAAppEntry *entry = apps[i];
         NSInteger row = (NSInteger)(i / cols);
         NSInteger col = (NSInteger)(i % cols);
 
-        UIControl *tile = [[UIControl alloc] initWithFrame:CGRectMake(14.0 + col * cellW, 14.0 + row * cellH, cellW, cellH)];
+        UIControl *tile = [[UIControl alloc] initWithFrame:CGRectMake(10.0 + col * cellW, 10.0 + row * cellH, cellW, cellH)];
         tile.accessibilityIdentifier = entry.bundleID;
         [tile addTarget:self action:@selector(handleHomeAppTileTapped:) forControlEvents:UIControlEventTouchUpInside];
 
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - 60.0) * 0.5, 10.0, 60.0, 60.0)];
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleHomeAppTileLongPressed:)];
+        lp.minimumPressDuration = 0.85;
+        [tile addGestureRecognizer:lp];
+
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - iconSide) * 0.5, 8.0, iconSide, iconSide)];
         iv.image = entry.icon;
         iv.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1.0];
-        iv.layer.cornerRadius = 14.0;
+        iv.layer.cornerRadius = round(iconSide * 0.23);
         iv.clipsToBounds = YES;
         iv.userInteractionEnabled = NO;
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(4.0, 75.0, cellW - 8.0, 20.0)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(3.0, 12.0 + iconSide, cellW - 6.0, 18.0)];
         lbl.text = entry.displayName;
         lbl.textColor = [UIColor whiteColor];
-        lbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+        lbl.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
         lbl.textAlignment = NSTextAlignmentCenter;
         lbl.userInteractionEnabled = NO;
 
@@ -155,11 +225,7 @@
     }
 
     NSInteger totalRows = (NSInteger)((apps.count + cols - 1) / cols);
-    self.homeGridScroll.contentSize = CGSizeMake(w, MAX(totalRows * cellH + 20.0, h));
-}
-
-- (void)handleQuickSplitTapped {
-    [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[self preferredMapBundleID]];
+    self.homeGridScroll.contentSize = CGSizeMake(w, MAX(totalRows * cellH + 16.0, h));
 }
 
 - (void)handleHomeAppTileTapped:(UIControl *)sender {
@@ -169,7 +235,19 @@
     }
 }
 
-#pragma mark - Split & Single Panes
+- (void)handleHomeAppTileLongPressed:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    NSString *bid = gr.view.accessibilityIdentifier;
+    if (!bid.length) return;
+    if ([CAPrefs isNavigationBundleID:bid]) {
+        [self selectAndApplyPreferredMapBundleID:bid];
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:bid];
+    } else {
+        [self openSplitScreenWithLeft:bid right:[self preferredMapBundleID]];
+    }
+}
+
+#pragma mark - Split & Single Panes + Long-Press Divider Quick Sheet
 
 - (void)buildScenePanesUI {
     _leftPane = [[CASceneHostView alloc] initWithFrame:CGRectZero];
@@ -184,9 +262,8 @@
     _dividerTouchBar.backgroundColor = [UIColor clearColor];
     _dividerTouchBar.hidden = YES;
 
-    // Minimal OEM / VF8 / iPadOS vertical grab handle capsule (drag to resize, double-tap to swap Left <-> Right)
     _dividerLine = [[UIView alloc] initWithFrame:CGRectZero];
-    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.42];
+    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.45];
     _dividerLine.layer.cornerRadius = 2.0;
     [_dividerTouchBar addSubview:_dividerLine];
 
@@ -197,29 +274,176 @@
     dblTap.numberOfTapsRequired = 2;
     [_dividerTouchBar addGestureRecognizer:dblTap];
 
-    _controlPill = [[UIView alloc] initWithFrame:CGRectZero];
-    _controlPill.hidden = YES;
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleDividerLongPress:)];
+    longPress.minimumPressDuration = 0.75;
+    [_dividerTouchBar addGestureRecognizer:longPress];
 
     [self.view addSubview:_leftPane];
     [self.view addSubview:_rightPane];
     [self.view addSubview:_dividerTouchBar];
 }
 
-- (UIButton *)makePillButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
-    btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-    btn.layer.cornerRadius = 15.0;
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return btn;
+- (void)handleDividerLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        [self presentInlineAppPickerMenu];
+    }
+}
+
+#pragma mark - On-Car Touch Keyboard (Avangelista/CarTube Inspired)
+
+- (void)buildOnCarKeyboardUI {
+    CAOnCarKeyboardView *kb = [[CAOnCarKeyboardView alloc] initWithFrame:CGRectZero];
+    kb.hidden = YES;
+    __weak typeof(self) weakSelf = self;
+    kb.onInsertText = ^(NSString *text) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *bid = [strongSelf resolvedKeyboardTargetBundleID];
+        if (bid.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:[NSString stringWithFormat:@"KEY|%@", text] toBundleID:bid];
+        }
+    };
+    kb.onBackspace = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *bid = [strongSelf resolvedKeyboardTargetBundleID];
+        if (bid.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"BS" toBundleID:bid];
+        }
+    };
+    kb.onClear = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *bid = [strongSelf resolvedKeyboardTargetBundleID];
+        if (bid.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"CLR" toBundleID:bid];
+        }
+    };
+    kb.onReturnKey = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *bid = [strongSelf resolvedKeyboardTargetBundleID];
+        if (bid.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"RET" toBundleID:bid];
+        }
+        [strongSelf hideOnCarKeyboardForBundleID:nil];
+    };
+    kb.onDismiss = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *bid = [strongSelf resolvedKeyboardTargetBundleID];
+        if (bid.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"BLUR" toBundleID:bid];
+        }
+        [strongSelf hideOnCarKeyboardForBundleID:nil];
+    };
+    [self.view addSubview:kb];
+    self.onCarKeyboard = kb;
+}
+
+- (NSString *)resolvedKeyboardTargetBundleID {
+    if (self.keyboardTargetBundleID.length && [self isBundleIDCurrentlyVisible:self.keyboardTargetBundleID]) {
+        return self.keyboardTargetBundleID;
+    }
+    if (self.mode == CAWorkspaceModeSingleApp && self.activeSingleBundleID.length) {
+        return self.activeSingleBundleID;
+    }
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        return self.leftBundleID.length ? self.leftBundleID : self.rightBundleID;
+    }
+    return nil;
+}
+
+- (BOOL)isBundleIDCurrentlyVisible:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    if (self.mode == CAWorkspaceModeSingleApp) {
+        return [self.activeSingleBundleID isEqualToString:bundleID];
+    }
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        return ([self.leftBundleID isEqualToString:bundleID] || [self.rightBundleID isEqualToString:bundleID]);
+    }
+    return NO;
+}
+
+- (void)showOnCarKeyboardForBundleID:(NSString *)bundleID previewText:(NSString *)previewText {
+    if (![CAPrefs shared].onCarKeyboardEnabled) return;
+    if (bundleID.length && ![self isBundleIDCurrentlyVisible:bundleID]) return;
+
+    self.keyboardTargetBundleID = bundleID.length ? bundleID : [self resolvedKeyboardTargetBundleID];
+    NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:self.keyboardTargetBundleID];
+    [self.onCarKeyboard updateTargetAppName:appName previewText:previewText];
+
+    self.onCarKeyboardVisible = YES;
+    self.onCarKeyboard.hidden = NO;
+    [self.view bringSubviewToFront:self.onCarKeyboard];
+    [self layoutOnCarKeyboardAnimated:YES];
+}
+
+- (void)updateOnCarKeyboardPreviewForBundleID:(NSString *)bundleID text:(NSString *)text {
+    if (!self.onCarKeyboardVisible) return;
+    if (bundleID.length && self.keyboardTargetBundleID.length && ![bundleID isEqualToString:self.keyboardTargetBundleID]) {
+        return;
+    }
+    NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:(bundleID ?: self.keyboardTargetBundleID)];
+    [self.onCarKeyboard updateTargetAppName:appName previewText:text];
+}
+
+- (void)hideOnCarKeyboardForBundleID:(NSString *)bundleID {
+    if (!self.onCarKeyboardVisible) return;
+    if (bundleID.length && self.keyboardTargetBundleID.length && ![bundleID isEqualToString:self.keyboardTargetBundleID]) {
+        return;
+    }
+    self.onCarKeyboardVisible = NO;
+    [UIView animateWithDuration:0.18 animations:^{
+        CGRect b = self.view.bounds;
+        CGFloat kbH = MIN(164.0, MAX(124.0, floor(b.size.height * 0.46)));
+        self.onCarKeyboard.frame = CGRectMake(6.0, b.size.height + 4.0, MAX(120.0, b.size.width - 12.0), kbH);
+    } completion:^(__unused BOOL finished) {
+        if (!self.onCarKeyboardVisible) {
+            self.onCarKeyboard.hidden = YES;
+        }
+    }];
+}
+
+- (void)toggleManualOnCarKeyboard {
+    if (self.onCarKeyboardVisible) {
+        [self hideOnCarKeyboardForBundleID:nil];
+    } else {
+        NSString *target = [self resolvedKeyboardTargetBundleID];
+        if (target.length) {
+            BOOL origPref = [CAPrefs shared].onCarKeyboardEnabled;
+            if (!origPref) {
+                [[CAPrefs shared] updateValue:@YES forKey:@"onCarKeyboardEnabled"];
+            }
+            [self showOnCarKeyboardForBundleID:target previewText:@""];
+        }
+    }
+}
+
+- (void)layoutOnCarKeyboardAnimated:(BOOL)animated {
+    if (!self.onCarKeyboard) return;
+    CGRect b = self.view.bounds;
+    if (b.size.width < 120 || b.size.height < 120) return;
+    CGFloat kbH = MIN(164.0, MAX(124.0, floor(b.size.height * 0.46)));
+    CGRect visFrame = CGRectMake(6.0, b.size.height - kbH - 4.0, b.size.width - 12.0, kbH);
+    if (!self.onCarKeyboardVisible) {
+        self.onCarKeyboard.frame = CGRectMake(6.0, b.size.height + 4.0, b.size.width - 12.0, kbH);
+        return;
+    }
+    if (animated) {
+        [UIView animateWithDuration:0.20 animations:^{
+            self.onCarKeyboard.frame = visFrame;
+        }];
+    } else {
+        self.onCarKeyboard.frame = visFrame;
+    }
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self reloadHomeGridIcons];
     [self layoutWorkspaceAnimated:NO];
+    [self layoutOnCarKeyboardAnimated:NO];
 }
 
 - (void)layoutWorkspaceAnimated:(BOOL)animated {
@@ -246,6 +470,9 @@
                                                 (b.size.height - 46.0) * 0.5, 4.0, 46.0);
             self.rightPane.frame = CGRectMake(divX + gap, pad, rightW, h);
         }
+        if (self.pickerBackdrop) {
+            self.pickerBackdrop.frame = b;
+        }
     };
 
     if (animated) {
@@ -255,6 +482,8 @@
         }];
     } else {
         applyFrames();
+        [self.leftPane refreshSceneGeometryForce:NO];
+        [self.rightPane refreshSceneGeometryForce:NO];
     }
 }
 
@@ -262,12 +491,12 @@
 
 - (void)showHomeGrid {
     [self dismissInlinePicker];
+    [self hideOnCarKeyboardForBundleID:nil];
     self.mode = CAWorkspaceModeHomeGrid;
     self.homeGridContainer.hidden = NO;
     self.leftPane.hidden = YES;
     self.rightPane.hidden = YES;
     self.dividerTouchBar.hidden = YES;
-    self.controlPill.hidden = YES;
     [self reloadHomeGridIcons];
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
@@ -277,6 +506,11 @@
 - (void)openSingleApp:(NSString *)bundleID {
     if (!bundleID.length) return;
     [self dismissInlinePicker];
+    [self hideOnCarKeyboardForBundleID:nil];
+
+    if ([CAPrefs isNavigationBundleID:bundleID]) {
+        [[CAPrefs shared] selectPreferredMapBundleID:bundleID];
+    }
 
     if (self.rightPane.hostedScene && ![self.rightPane.bundleID isEqualToString:bundleID]) {
         [self.rightPane teardownHostedSceneAndRestore:YES];
@@ -293,12 +527,12 @@
     self.leftPane.hidden = NO;
     self.rightPane.hidden = YES;
     self.dividerTouchBar.hidden = YES;
-    self.controlPill.hidden = YES;
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:bundleID];
 
-    CALogInfo(@"SPLIT", @"Opened single bridged app: %@", bundleID);
+    CALogInfo(@"SPLIT", @"Opened single bridged app: %@ (wsBounds=%@ leftPane=%@)",
+              bundleID, NSStringFromCGRect(self.view.bounds), NSStringFromCGRect(self.leftPane.frame));
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
     }
@@ -307,6 +541,9 @@
 - (void)openSplitScreenWithLeft:(NSString *)leftBundleID right:(NSString *)rightBundleID {
     NSString *lBid = leftBundleID.length ? leftBundleID : [CAPrefs shared].leftBundleID;
     NSString *rBid = rightBundleID.length ? rightBundleID : [self preferredMapBundleID];
+    if (![[CAAppLauncher shared] isAppInstalled:lBid]) {
+        lBid = @"com.google.ios.youtube";
+    }
     if (![[CAAppLauncher shared] isAppInstalled:rBid]) {
         rBid = [self preferredMapBundleID];
     }
@@ -320,50 +557,60 @@
     self.splitRatio = [CAPrefs shared].splitRatio;
     self.mode = CAWorkspaceModeSplitScreen;
 
+    [[CAPrefs shared] saveLastActiveSplitLeft:lBid right:rBid];
+
     self.homeGridContainer.hidden = YES;
     self.leftPane.hidden = NO;
     self.rightPane.hidden = NO;
     self.dividerTouchBar.hidden = NO;
-    self.controlPill.hidden = YES;
     [self.view bringSubviewToFront:self.dividerTouchBar];
+    if (self.onCarKeyboardVisible) {
+        [self.view bringSubviewToFront:self.onCarKeyboard];
+    }
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:lBid];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.mode == CAWorkspaceModeSplitScreen) {
             [self.rightPane loadAppWithBundleID:rBid];
         }
     });
 
-    CALogInfo(@"SPLIT", @"Opened Split-Screen: Left=%@ | Right=%@ (ratio=%.2f)", lBid, rBid, self.splitRatio);
+    CALogInfo(@"SPLIT", @"Opened Split-Screen: Left=%@ (%@) | Right=%@ (%@) (ratio=%.2f, wsBounds=%@)",
+              lBid, NSStringFromCGRect(self.leftPane.frame),
+              rBid, NSStringFromCGRect(self.rightPane.frame),
+              self.splitRatio, NSStringFromCGRect(self.view.bounds));
     if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
         [self.delegate splitWorkspaceDidUpdateState:self];
     }
 }
 
-- (void)focusOrSplitWithWazeApp {
-    NSString *wazeBid = [[CAAppLauncher shared] isAppInstalled:@"com.waze.iphone"]
-        ? @"com.waze.iphone" : [self preferredMapBundleID];
+- (void)focusOrSplitWithPreferredMapApp {
+    NSString *mapBid = [self preferredMapBundleID];
 
     if (self.mode == CAWorkspaceModeHomeGrid) {
-        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:wazeBid];
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:mapBid];
         return;
     }
     if (self.mode == CAWorkspaceModeSingleApp) {
-        if ([self.activeSingleBundleID isEqualToString:wazeBid]) {
-            [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:wazeBid];
+        if ([self.activeSingleBundleID isEqualToString:mapBid]) {
+            [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:mapBid];
         } else {
-            [self openSplitScreenWithLeft:(self.activeSingleBundleID ?: [CAPrefs shared].leftBundleID) right:wazeBid];
+            [self openSplitScreenWithLeft:(self.activeSingleBundleID ?: [CAPrefs shared].leftBundleID) right:mapBid];
         }
         return;
     }
-    // Currently in SplitScreen: if Waze isn't on screen yet, put Waze in right pane; otherwise expand Waze full-screen
-    if (![self.leftBundleID isEqualToString:wazeBid] && ![self.rightBundleID isEqualToString:wazeBid]) {
-        self.rightBundleID = wazeBid;
-        [self.rightPane loadAppWithBundleID:wazeBid];
+    if (![self.leftBundleID isEqualToString:mapBid] && ![self.rightBundleID isEqualToString:mapBid]) {
+        self.rightBundleID = mapBid;
+        [self.rightPane loadAppWithBundleID:mapBid];
+        [[CAPrefs shared] saveLastActiveSplitLeft:self.leftBundleID right:self.rightBundleID];
     } else {
-        [self openSingleApp:wazeBid];
+        [self openSingleApp:mapBid];
     }
+}
+
+- (void)focusOrSplitWithWazeApp {
+    [self focusOrSplitWithPreferredMapApp];
 }
 
 - (void)toggleSplitScreen {
@@ -374,21 +621,26 @@
             [self showHomeGrid];
         }
     } else if (self.mode == CAWorkspaceModeSingleApp && self.activeSingleBundleID.length) {
-        NSString *lBid = self.activeSingleBundleID;
-        NSString *rBid = [self preferredMapBundleID];
-        if ([lBid isEqualToString:rBid]) {
-            rBid = [CAPrefs shared].leftBundleID;
+        NSString *cur = self.activeSingleBundleID;
+        NSString *mapBid = [self preferredMapBundleID];
+        if ([CAPrefs isNavigationBundleID:cur]) {
+            NSString *mediaBid = [CAPrefs shared].leftBundleID;
+            if ([mediaBid isEqualToString:cur] || [CAPrefs isNavigationBundleID:mediaBid]) {
+                mediaBid = @"com.google.ios.youtube";
+            }
+            [self openSplitScreenWithLeft:mediaBid right:cur];
+        } else {
+            [self openSplitScreenWithLeft:cur right:mapBid];
         }
-        if ([lBid isEqualToString:rBid]) {
-            rBid = @"com.google.ios.youtube";
-        }
-        [self openSplitScreenWithLeft:lBid right:rBid];
     } else {
-        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:[self preferredMapBundleID]];
+        NSString *lBid = [CAPrefs shared].leftBundleID;
+        NSString *rBid = [[CAAppLauncher shared] isAppInstalled:[CAPrefs shared].rightBundleID]
+            ? [CAPrefs shared].rightBundleID : [self preferredMapBundleID];
+        [self openSplitScreenWithLeft:lBid right:rBid];
     }
 }
 
-#pragma mark - Split Controls (Swap, Ratio, Drag, Inline App Picker)
+#pragma mark - Split Controls (Swap, Ratio, Drag, Quick Map & App Picker Sheet)
 
 - (void)swapSplitPanes {
     if (self.mode != CAWorkspaceModeSplitScreen) return;
@@ -400,6 +652,7 @@
     self.leftBundleID = self.rightBundleID;
     self.rightBundleID = tmpID;
 
+    [[CAPrefs shared] saveLastActiveSplitLeft:self.leftBundleID right:self.rightBundleID];
     [self layoutWorkspaceAnimated:YES];
     CALogInfo(@"SPLIT", @"Swapped Split-Screen panes: Left=%@ <-> Right=%@", self.leftBundleID, self.rightBundleID);
 }
@@ -438,49 +691,96 @@
         self.splitRatio = candidate;
         [self layoutWorkspaceAnimated:NO];
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        self.dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.42];
+        self.dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.45];
         [[CAPrefs shared] updateValue:@(self.splitRatio) forKey:@"splitRatio"];
         [self.leftPane refreshSceneGeometryForce:YES];
         [self.rightPane refreshSceneGeometryForce:YES];
     }
 }
 
-#pragma mark - Inline App Switcher Sheet on CarPlay Screen
+#pragma mark - Quick Map (Waze / Google Maps) & App Switcher Sheet on CarPlay Screen
+
+- (UIButton *)makeQuickActionPillWithTitle:(NSString *)title
+                                    active:(BOOL)active
+                                    action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    b.backgroundColor = active
+        ? [UIColor colorWithRed:0.12 green:0.68 blue:0.42 alpha:0.96]
+        : [UIColor colorWithWhite:1.0 alpha:0.12];
+    b.layer.cornerRadius = 8.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = active
+        ? [UIColor colorWithRed:0.35 green:0.98 blue:0.70 alpha:0.85].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
 
 - (void)presentInlineAppPickerMenu {
     [self dismissInlinePicker];
 
-    UIView *backdrop = [[UIView alloc] initWithFrame:self.view.bounds];
+    CGRect vb = self.view.bounds;
+    if (vb.size.width < 120 || vb.size.height < 120) return;
+
+    UIControl *backdrop = [[UIControl alloc] initWithFrame:vb];
     backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+    backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.66];
+    [backdrop addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
-    CGFloat cardW = MIN(self.view.bounds.size.width - 36.0, 480.0);
-    CGFloat cardH = MIN(self.view.bounds.size.height - 28.0, 340.0);
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - cardW) * 0.5,
-                                                            (self.view.bounds.size.height - cardH) * 0.5,
+    CGFloat cardW = MIN(vb.size.width - 20.0, 470.0);
+    CGFloat cardH = MIN(vb.size.height - 16.0, 316.0);
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((vb.size.width - cardW) * 0.5,
+                                                            (vb.size.height - cardH) * 0.5,
                                                             cardW, cardH)];
-    card.backgroundColor = [UIColor colorWithRed:0.11 green:0.12 blue:0.16 alpha:0.98];
-    card.layer.cornerRadius = 16.0;
+    card.backgroundColor = [UIColor colorWithRed:0.09 green:0.11 blue:0.15 alpha:0.98];
+    card.layer.cornerRadius = 15.0;
     card.layer.borderWidth = 1.0;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 
-    UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[@"Đổi Khung Trái", @"Đổi Khung Phải"]];
-    sideSeg.selectedSegmentIndex = self.pickingRightSide ? 1 : 0;
-    sideSeg.frame = CGRectMake(14, 12, cardW - 90, 32);
-    [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
+    // Top Quick Map & Tool Row: [Waze] [Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
+    NSString *curMap = [self preferredMapBundleID];
+    BOOL isWaze = [curMap isEqualToString:@"com.waze.iphone"];
+    BOOL isGMaps = [curMap isEqualToString:@"com.google.Maps"];
+
+    CGFloat topY = 10.0;
+    CGFloat gap = 6.0;
+    CGFloat closeW = 50.0;
+    CGFloat availPillsW = cardW - 20.0 - closeW - gap * 4.0;
+    CGFloat mapBtnW = floor(availPillsW * 0.31);
+    CGFloat toolBtnW = floor((availPillsW - mapBtnW * 2.0) * 0.5);
+
+    UIButton *wazeBtn = [self makeQuickActionPillWithTitle:@"🗺 Waze" active:isWaze action:@selector(handleQuickPickWaze)];
+    wazeBtn.frame = CGRectMake(10.0, topY, mapBtnW, 30.0);
+
+    UIButton *gmapsBtn = [self makeQuickActionPillWithTitle:@"📍 Google Maps" active:isGMaps action:@selector(handleQuickPickGoogleMaps)];
+    gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 30.0);
+
+    UIButton *swapBtn = [self makeQuickActionPillWithTitle:@"⇄ Đảo" active:NO action:@selector(handleQuickSwapFromSheet)];
+    swapBtn.frame = CGRectMake(CGRectGetMaxX(gmapsBtn.frame) + gap, topY, toolBtnW, 30.0);
+
+    UIButton *kbBtn = [self makeQuickActionPillWithTitle:@"⌨ Phím" active:self.onCarKeyboardVisible action:@selector(handleQuickKeyboardFromSheet)];
+    kbBtn.frame = CGRectMake(CGRectGetMaxX(swapBtn.frame) + gap, topY, toolBtnW, 30.0);
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
-    [closeBtn setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
-    closeBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    closeBtn.frame = CGRectMake(cardW - 70, 12, 58, 32);
+    [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.42 blue:0.40 alpha:1.0] forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 30.0);
     [closeBtn addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
-    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(10, 52, cardW - 20, cardH - 62)];
+    UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[@"Chọn App Khung Trái", @"Chọn App Khung Phải (Bản đồ)"]];
+    sideSeg.selectedSegmentIndex = self.pickingRightSide ? 1 : 0;
+    sideSeg.frame = CGRectMake(10.0, 46.0, cardW - 20.0, 28.0);
+    [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
+
+    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 80.0, cardW - 16.0, cardH - 88.0)];
     NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
     NSInteger cols = 4;
-    CGFloat cellW = floor((cardW - 20.0) / cols);
-    CGFloat cellH = 82.0;
+    CGFloat cellW = floor((cardW - 16.0) / cols);
+    CGFloat cellH = 74.0;
 
     for (NSUInteger i = 0; i < apps.count; i++) {
         CAAppEntry *entry = apps[i];
@@ -491,16 +791,16 @@
         tile.accessibilityIdentifier = entry.bundleID;
         [tile addTarget:self action:@selector(handleInlinePickerAppSelected:) forControlEvents:UIControlEventTouchUpInside];
 
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - 46) * 0.5, 4, 46, 46)];
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((cellW - 42.0) * 0.5, 4.0, 42.0, 42.0)];
         iv.image = entry.icon;
-        iv.layer.cornerRadius = 11.0;
+        iv.layer.cornerRadius = 10.0;
         iv.clipsToBounds = YES;
         iv.userInteractionEnabled = NO;
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(3, 53, cellW - 6, 20)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(2.0, 48.0, cellW - 4.0, 18.0)];
         lbl.text = entry.displayName;
         lbl.textColor = [UIColor whiteColor];
-        lbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        lbl.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
         lbl.textAlignment = NSTextAlignmentCenter;
         lbl.userInteractionEnabled = NO;
 
@@ -509,14 +809,50 @@
         [listScroll addSubview:tile];
     }
     NSInteger rows = (NSInteger)((apps.count + cols - 1) / cols);
-    listScroll.contentSize = CGSizeMake(cardW - 20, rows * cellH + 10);
+    listScroll.contentSize = CGSizeMake(cardW - 16.0, rows * cellH + 8.0);
 
-    [card addSubview:sideSeg];
+    [card addSubview:wazeBtn];
+    [card addSubview:gmapsBtn];
+    [card addSubview:swapBtn];
+    [card addSubview:kbBtn];
     [card addSubview:closeBtn];
+    [card addSubview:sideSeg];
     [card addSubview:listScroll];
     [backdrop addSubview:card];
     [self.view addSubview:backdrop];
     self.pickerBackdrop = backdrop;
+}
+
+- (void)handleQuickPickWaze {
+    [self dismissInlinePicker];
+    if (self.mode != CAWorkspaceModeSplitScreen) {
+        [[CAPrefs shared] selectPreferredMapBundleID:@"com.waze.iphone"];
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:@"com.waze.iphone"];
+    } else {
+        [self selectAndApplyPreferredMapBundleID:@"com.waze.iphone"];
+    }
+}
+
+- (void)handleQuickPickGoogleMaps {
+    [self dismissInlinePicker];
+    if (self.mode != CAWorkspaceModeSplitScreen) {
+        [[CAPrefs shared] selectPreferredMapBundleID:@"com.google.Maps"];
+        [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:@"com.google.Maps"];
+    } else {
+        [self selectAndApplyPreferredMapBundleID:@"com.google.Maps"];
+    }
+}
+
+- (void)handleQuickSwapFromSheet {
+    [self dismissInlinePicker];
+    if (self.mode == CAWorkspaceModeSplitScreen) {
+        [self swapSplitPanes];
+    }
+}
+
+- (void)handleQuickKeyboardFromSheet {
+    [self dismissInlinePicker];
+    [self toggleManualOnCarKeyboard];
 }
 
 - (void)handlePickerSideChanged:(UISegmentedControl *)seg {
@@ -529,10 +865,25 @@
     [self dismissInlinePicker];
     if (!bid.length) return;
 
+    if (self.mode != CAWorkspaceModeSplitScreen) {
+        if (toRight) {
+            if ([CAPrefs isNavigationBundleID:bid]) {
+                [[CAPrefs shared] selectPreferredMapBundleID:bid];
+            }
+            [self openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:bid];
+        } else {
+            [self openSplitScreenWithLeft:bid right:[self preferredMapBundleID]];
+        }
+        return;
+    }
+
     if (toRight) {
         if ([self.leftBundleID isEqualToString:bid]) {
             [self swapSplitPanes];
             return;
+        }
+        if ([CAPrefs isNavigationBundleID:bid]) {
+            [[CAPrefs shared] selectPreferredMapBundleID:bid];
         }
         self.rightBundleID = bid;
         [self.rightPane loadAppWithBundleID:bid];
@@ -544,6 +895,7 @@
         self.leftBundleID = bid;
         [self.leftPane loadAppWithBundleID:bid];
     }
+    [[CAPrefs shared] saveLastActiveSplitLeft:self.leftBundleID right:self.rightBundleID];
 }
 
 - (void)dismissInlinePicker {
@@ -555,6 +907,7 @@
 
 - (void)teardownAllHostedScenesAndRestore:(BOOL)restore {
     [self dismissInlinePicker];
+    [self hideOnCarKeyboardForBundleID:nil];
     [self.leftPane teardownHostedSceneAndRestore:restore];
     [self.rightPane teardownHostedSceneAndRestore:restore];
     self.mode = CAWorkspaceModeHomeGrid;

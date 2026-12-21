@@ -165,6 +165,22 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
                                                                       dockRight:YES
                                                                        wireless:YES
                                                                        screenID:@"HEADUNIT_USB_SIM"];
+        } else if ([simSubcommand hasPrefix:@"TAP_PICKER"]) {
+            [[CACarPlayManager shared] handleCarPlayPresentQuickPickerWithContentFrame:cf
+                                                                        fullScreenSize:fs
+                                                                             dockRight:YES
+                                                                              wireless:YES
+                                                                              screenID:@"HEADUNIT_USB_SIM"];
+        } else if ([simSubcommand hasPrefix:@"OPEN_SPLIT|"]) {
+            NSArray<NSString *> *parts = [simSubcommand componentsSeparatedByString:@"|"];
+            if (parts.count >= 2 && [parts[1] length] > 0) {
+                [[CACarPlayManager shared] handleCarPlayOpenSplitWithBundleID:parts[1]
+                                                                 contentFrame:cf
+                                                               fullScreenSize:fs
+                                                                    dockRight:YES
+                                                                     wireless:YES
+                                                                     screenID:@"HEADUNIT_USB_SIM"];
+            }
         } else if ([simSubcommand hasPrefix:@"TAP_HOME"]) {
             [[CACarPlayManager shared] handleCarPlayHomeOrHide];
         } else if ([simSubcommand hasPrefix:@"TAP_ICON|"]) {
@@ -353,6 +369,25 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             }];
         }
 
+        // Composite interactive overlays (Quick Waze/Google Maps Picker Sheet or On-Car Touch Keyboard) when visible
+        if (overlayVis && ws && ws.isViewLoaded) {
+            UIView *pickerView = [ws valueForKey:@"pickerBackdrop"];
+            UIView *kbView = [ws valueForKey:@"onCarKeyboard"];
+            if (kbView && !kbView.hidden && ws.isOnCarKeyboardVisible) {
+                CGContextSaveGState(ctx);
+                CGContextTranslateCTM(ctx, kbView.frame.origin.x, kbView.frame.origin.y);
+                [kbView.layer renderInContext:ctx];
+                CGContextRestoreGState(ctx);
+                [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:kbView.frame] }];
+            }
+            if (pickerView && !pickerView.hidden && pickerView.superview) {
+                CGContextSaveGState(ctx);
+                [pickerView.layer renderInContext:ctx];
+                CGContextRestoreGState(ctx);
+                [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:CGRectMake(0, 0, contentW, H)] }];
+            }
+        }
+
         // Right-Hand CarPlay Status Bar / Dock (58pt)
         CGRect dockRect = CGRectMake(contentW, 0, dockW, H);
         [[UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:0.98] setFill];
@@ -376,10 +411,11 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             NSParagraphStyleAttributeName : dps
         }];
 
-        // Recent Dock App Icons (Left + Right default apps)
+        // Recent Dock App Icons (Left + Preferred Map app: Waze or Google Maps)
+        NSString *dockMapBid = (ws ? [ws preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID) ?: @"com.waze.iphone";
         NSArray<NSString *> *dockBids = @[
             [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube",
-            [CAPrefs shared].rightBundleID ?: @"com.waze.iphone"
+            dockMapBid
         ];
         for (NSUInteger i = 0; i < dockBids.count; i++) {
             NSString *bid = dockBids[i];
@@ -513,12 +549,31 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
 
 - (void)handleTapAtPoint:(CGPoint)pt doubleTap:(BOOL)isDouble {
     NSArray<NSDictionary *> *boxes = [self.cachedHomeHitBoxes copy];
-    // Hit-test in reverse z-order so floating Waze bubble & dock buttons win first!
     for (NSDictionary *b in [boxes reverseObjectEnumerator]) {
         CGRect r = [b[@"rect"] CGRectValue];
         if (CGRectContainsPoint(r, pt)) {
             NSString *type = b[@"type"];
-            if ([type isEqualToString:@"bubble"]) {
+            if ([type isEqualToString:@"ws_overlay"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    CASplitWorkspaceViewController *ws = [CACarPlayManager shared].carWorkspace;
+                    if (!ws || !ws.view) return;
+                    UIView *hit = [ws.view hitTest:pt withEvent:nil];
+                    while (hit && ![hit isKindOfClass:[UIControl class]] && hit != ws.view) {
+                        hit = hit.superview;
+                    }
+                    if ([hit isKindOfClass:[UISegmentedControl class]]) {
+                        UISegmentedControl *seg = (UISegmentedControl *)hit;
+                        CGPoint local = [ws.view convertPoint:pt toView:seg];
+                        NSInteger count = MAX((NSInteger)seg.numberOfSegments, 1);
+                        NSInteger idx = MIN(count - 1, MAX(0, (NSInteger)floor((local.x / MAX(seg.bounds.size.width, 1.0)) * count)));
+                        seg.selectedSegmentIndex = idx;
+                        [seg sendActionsForControlEvents:UIControlEventValueChanged];
+                    } else if ([hit isKindOfClass:[UIControl class]]) {
+                        [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
+                    }
+                });
+                return;
+            } else if ([type isEqualToString:@"bubble"]) {
                 if (isDouble) {
                     NSInteger next = ([CAPrefs shared].wazeBubbleStyle == 1) ? 0 : 1;
                     [[CAPrefs shared] updateValue:@(-1.0) forKey:@"wazeBubbleNormX"];
@@ -605,6 +660,21 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             [self handleTapAtPoint:CGPointMake(x, y) doubleTap:dbl];
         } else if ([act isEqualToString:@"split"]) {
             [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
+        } else if ([act isEqualToString:@"picker"]) {
+            [self sendCommandViaCarPlayApp:[@"TAP_PICKER|" stringByAppendingString:kCAHeadUnitMetricsStr]];
+        } else if ([act isEqualToString:@"keyboard"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared].carWorkspace toggleManualOnCarKeyboard];
+            });
+        } else if ([act isEqualToString:@"map"] && params[@"bid"].length) {
+            NSString *mbid = params[@"bid"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([CACarPlayManager shared].carWorkspace) {
+                    [[CACarPlayManager shared].carWorkspace selectAndApplyPreferredMapBundleID:mbid];
+                } else {
+                    [[CAPrefs shared] selectPreferredMapBundleID:mbid];
+                }
+            });
         } else if ([act isEqualToString:@"home"]) {
             [self sendCommandViaCarPlayApp:@"TAP_HOME"];
         } else if ([act isEqualToString:@"open"] && params[@"bid"].length) {
@@ -652,7 +722,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             [appsArr addObject:@{ @"bid" : e.bundleID ?: @"", @"name" : e.displayName ?: @"" }];
         }
         statusDict = @{
-            @"version" : @"2.0.7",
+            @"version" : @"2.1.0",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),
@@ -661,6 +731,8 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             @"mode" : @(ws ? (NSInteger)ws.mode : 0),
             @"leftApp" : ws.leftBundleID ?: ([CAPrefs shared].leftBundleID ?: @""),
             @"rightApp" : ws.rightBundleID ?: ([CAPrefs shared].rightBundleID ?: @""),
+            @"preferredMap" : [CAPrefs shared].preferredMapBundleID ?: @"",
+            @"keyboardVisible" : @(ws ? ws.isOnCarKeyboardVisible : NO),
             @"stageW" : @(kCAHeadUnitStageW),
             @"stageH" : @(kCAHeadUnitStageH),
             @"dockW" : @(kCAHeadUnitDockW),

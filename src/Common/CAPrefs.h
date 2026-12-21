@@ -16,7 +16,15 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, readonly) BOOL showDiagnosticHUD;
 @property (nonatomic, readonly) BOOL verboseLogging;
 
-// Waze Mod & Floating Bubble
+// GitHub Open-Source Referenced Enhancements (carplay-cast, SplitCarPlay, CarTube)
+@property (nonatomic, readonly) BOOL onCarKeyboardEnabled;
+@property (nonatomic, readonly) BOOL restoreLastLayout;
+@property (nonatomic, readonly) BOOL autoOpenSplitOnConnect;
+@property (nonatomic, readonly) BOOL autoDimPhoneOnCarPlay;
+@property (nonatomic, readonly) BOOL carPlayFiveColumnGrid;
+
+// Navigation Map & Floating Speed Bubble (Supports Waze, Google Maps, Apple Maps, Vietmap, etc.)
+@property (nonatomic, copy, readonly) NSString *preferredMapBundleID;
 @property (nonatomic, readonly) BOOL wazeBubbleEnabled;
 @property (nonatomic, readonly) NSInteger wazeBubbleStyle; // 0 = Horizontal, 1 = Vertical (Dock)
 @property (nonatomic, readonly) CGFloat wazeBubbleScale;   // 0.85, 1.0, 1.15
@@ -33,9 +41,12 @@ extern NSString * const kCAPrefsChangedNotification;
 
 + (instancetype)shared;
 + (NSString *)prefsPath;
++ (BOOL)isNavigationBundleID:(NSString *)bundleID;
 - (void)reload;
 - (BOOL)isAppBridged:(NSString *)bundleID;
 - (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged;
+- (void)selectPreferredMapBundleID:(NSString *)mapBundleID;
+- (void)saveLastActiveSplitLeft:(NSString *)leftBid right:(NSString *)rightBid;
 - (void)updateValue:(id)value forKey:(NSString *)key;
 - (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose;
 

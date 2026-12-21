@@ -5,26 +5,29 @@
 #import "CADeskSimulatorManager.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
+#import "CARootPath.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
-#include <fcntl.h>
 #include <unistd.h>
-
-@interface CACarPlayRootHostVC : UIViewController
-@end
-
-@implementation CACarPlayRootHostVC
-- (BOOL)_canShowWhileLocked {
-    return YES;
-}
-@end
 
 static BOOL CARootWindowCanShowWhileLocked(__unused id self, __unused SEL _cmd) {
     return YES;
+}
+
+static UIView *CARootWindowHitTest(UIWindow *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    struct objc_super sup = {
+        .receiver = self,
+        .super_class = class_getSuperclass(object_getClass(self))
+    };
+    UIView *hit = ((UIView *(*)(struct objc_super *, SEL, CGPoint, UIEvent *))objc_msgSendSuper)(&sup, _cmd, point, event);
+    if (hit == self || (self.rootViewController && hit == self.rootViewController.view)) {
+        return nil;
+    }
+    return hit;
 }
 
 static Class CAEnsureCarPlayRootSceneWindowClass(void) {
@@ -35,6 +38,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         Class sub = objc_allocateClassPair(base, "CACarPlayRootSceneWindow", 0);
         if (sub) {
             class_addMethod(sub, @selector(_canShowWhileLocked), (IMP)CARootWindowCanShowWhileLocked, "B@:");
+            class_addMethod(sub, @selector(hitTest:withEvent:), (IMP)CARootWindowHitTest, "@@:{CGPoint=dd}@");
             objc_registerClassPair(sub);
             sWinCls = sub;
         } else {
@@ -54,17 +58,25 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign, readwrite) CGSize currentFullScreenSize;
 @property (nonatomic, copy) NSString *currentScreenID;
 
-// Real External CarPlay Display Windows (mounted directly on external CADisplay inside SpringBoard!)
+// Single Full-Display UIRootSceneWindow on External CADisplay (CBSpringBoard16 Proven Architecture!)
+// Never mutates UIRootSceneWindow.frame and never assigns rootViewController (preventing 0x0 bounds collapse!).
 @property (nonatomic, strong) FBSDisplayConfiguration *externalCarDisplayConfig;
 @property (nonatomic, copy) NSString *mountedCarDisplayKey;
-@property (nonatomic, strong) UIWindow *carWorkspaceWindow;
-@property (nonatomic, strong) UIWindow *carBubbleWindow;
+@property (nonatomic, strong) UIWindow *carRootWindow;
 @property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
 @property (nonatomic, strong) UILabel *hudLabel;
+@property (nonatomic, copy) NSString *activeKeepAliveMapBid;
 
-// Off-screen holder window placed at (-3000, -3000) outside the iPhone's [0..414, 0..736] display bounds
-// so _UIScenePresentationView keeps GPU IOSurface hosting=YES for USB PC Head-Unit streaming while 0 pixels touch the iPhone screen!
+// Off-screen holder window at (-3000, -3000) for USB PC Head-Unit streaming when no car is attached
 @property (nonatomic, strong) UIWindow *offscreenHeadUnitWindow;
+
+// Auto-Dim Phone Brightness State (SplitCarPlay / SidePlay2 inspired)
+@property (nonatomic, strong) NSTimer *autoDimTimer;
+@property (nonatomic, assign) CGFloat savedPhoneBrightness;
+@property (nonatomic, assign) BOOL didAutoDimPhone;
+
+// Boot Crash-Loop Safeguard Flag
+@property (nonatomic, assign) BOOL bootAutoOpenSuppressed;
 
 // Wireless CarPlay Wi-Fi Drop Grace & Auto-Resume Snapshot
 @property (nonatomic, strong) NSTimer *wirelessGraceTimer;
@@ -87,19 +99,29 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     return inst;
 }
 
++ (NSString *)sessionGuardPath {
+    return CAJBPath(@"/var/mobile/Library/Preferences/com.carair.session_guard.plist");
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
         _currentContentFrame = CGRectMake(58, 0, 742, 480);
         _currentFullScreenSize = CGSizeMake(800, 480);
+        _savedPhoneBrightness = -1.0;
     }
     return self;
+}
+
+- (BOOL)hasActiveCarPlayOrHeadUnitSession {
+    return (self.isConnectedToExternalCarPlay || self.carRootWindow != nil || self.offscreenHeadUnitWindow != nil);
 }
 
 - (void)start {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_NOW);
+        [self evaluateBootCrashLoopSafeguard];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(handleCarPlayConnectionNotification:)
                                                      name:@"CarPlayIsConnectedDidChange"
@@ -108,11 +130,34 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                                  selector:@selector(handlePrefsChanged)
                                                      name:kCAPrefsChangedNotification
                                                    object:nil];
-        // Query CarPlay.app on SpringBoard startup in case CarPlay was already connected across an sbreload!
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
         });
     });
+}
+
+- (void)evaluateBootCrashLoopSafeguard {
+    NSString *p = [CACarPlayManager sessionGuardPath];
+    NSDictionary *guard = [NSDictionary dictionaryWithContentsOfFile:p];
+    if ([guard[@"active"] boolValue]) {
+        NSTimeInterval ts = [guard[@"mountedAt"] doubleValue];
+        NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - ts;
+        if (age >= 0 && age < 25.0) {
+            self.bootAutoOpenSuppressed = YES;
+            CALogWarn(@"BOOT", @"[SAFEGUARD] SpringBoard restarted %.1fs after CarPlay mount — suppressing auto-open for 1 session to prevent respring loop.", age);
+        }
+        [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
+    }
+}
+
+- (void)markCarPlaySessionGuardActive:(BOOL)active {
+    NSString *p = [CACarPlayManager sessionGuardPath];
+    if (active) {
+        NSDictionary *d = @{ @"active" : @YES, @"mountedAt" : @([[NSDate date] timeIntervalSince1970]) };
+        [d writeToFile:p atomically:YES];
+    } else {
+        [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
+    }
 }
 
 - (void)sendUDPToCarPlayApp:(NSString *)packet {
@@ -146,14 +191,84 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self sendUDPToCarPlayApp:pkt];
 }
 
+- (void)syncCarRootWindowVisibility {
+    if (!self.carRootWindow) return;
+    BOOL bubbleVis = [CAPrefs shared].enabled && [CAPrefs shared].wazeBubbleEnabled;
+    if (self.carWorkspace && self.carWorkspace.view) {
+        self.carWorkspace.view.hidden = !self.overlayVisible;
+    }
+    if (self.carWazeBubble) {
+        self.carWazeBubble.hidden = !bubbleVis;
+        [self.carRootWindow bringSubviewToFront:self.carWazeBubble];
+    }
+    self.carRootWindow.hidden = !(self.overlayVisible || bubbleVis);
+}
+
 - (void)handlePrefsChanged {
     if (self.carWazeBubble) {
         [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:YES];
     }
+    [self syncCarRootWindowVisibility];
     [self updateDiagnosticHUD];
+    [self syncMapBackgroundKeepAlive];
+    [self updateAutoDimPhoneState];
     if (![CAPrefs shared].enabled) {
         [self handleCarPlayDetach];
     }
+}
+
+- (void)syncMapBackgroundKeepAlive {
+    NSString *desiredMap = (self.carWorkspace ? [self.carWorkspace preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID);
+    BOOL shouldKeep = [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground && (self.carWorkspace != nil);
+
+    if (self.activeKeepAliveMapBid.length &&
+        (!shouldKeep || ![self.activeKeepAliveMapBid isEqualToString:desiredMap])) {
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:self.activeKeepAliveMapBid];
+        self.activeKeepAliveMapBid = nil;
+    }
+    if (shouldKeep && desiredMap.length && !self.activeKeepAliveMapBid.length) {
+        self.activeKeepAliveMapBid = desiredMap;
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:desiredMap];
+    }
+}
+
+- (void)updateAutoDimPhoneState {
+    [self.autoDimTimer invalidate];
+    self.autoDimTimer = nil;
+
+    if (self.isConnectedToExternalCarPlay && self.carRootWindow != nil && [CAPrefs shared].autoDimPhoneOnCarPlay) {
+        self.autoDimTimer = [NSTimer scheduledTimerWithTimeInterval:10.0
+                                                             target:self
+                                                           selector:@selector(applyPhoneAutoDimNow)
+                                                           userInfo:nil
+                                                            repeats:NO];
+    } else {
+        [self restorePhoneBrightnessIfNeeded];
+    }
+}
+
+- (void)applyPhoneAutoDimNow {
+    self.autoDimTimer = nil;
+    if (!self.isConnectedToExternalCarPlay || ![CAPrefs shared].autoDimPhoneOnCarPlay) return;
+    UIScreen *mainScr = [UIScreen mainScreen];
+    if (!mainScr) return;
+    if (!self.didAutoDimPhone) {
+        self.savedPhoneBrightness = mainScr.brightness;
+        self.didAutoDimPhone = YES;
+    }
+    mainScr.brightness = 0.01;
+    CALogInfo(@"CARPLAY", @"[AUTO-DIM] Dimmed unlocked iPhone brightness (saved=%.2f -> 0.01) while driving.", self.savedPhoneBrightness);
+}
+
+- (void)restorePhoneBrightnessIfNeeded {
+    [self.autoDimTimer invalidate];
+    self.autoDimTimer = nil;
+    if (self.didAutoDimPhone && self.savedPhoneBrightness >= 0.0) {
+        [UIScreen mainScreen].brightness = self.savedPhoneBrightness;
+        CALogInfo(@"CARPLAY", @"[AUTO-DIM] Restored iPhone brightness to %.2f.", self.savedPhoneBrightness);
+    }
+    self.didAutoDimPhone = NO;
+    self.savedPhoneBrightness = -1.0;
 }
 
 - (void)handleCarPlayConnectionNotification:(NSNotification *)note {
@@ -169,93 +284,86 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
-#pragma mark - Resolve Real External CarPlay FBSDisplayConfiguration Inside SpringBoard (Verified iOS 16)
+#pragma mark - Resolve External CarPlay CADisplay Directly (CBSpringBoard16 Ground-Truth Architecture)
 
-- (FBSDisplayConfiguration *)resolveExternalCarPlayDisplayConfigurationWithHint:(NSString *)hintScreenID
-                                                                    resolvedKey:(NSString **)outKey {
+- (CADisplay *)resolveExternalCarPlayCADisplayWithHint:(NSString *)hintScreenID
+                                           resolvedKey:(NSString **)outKey {
     if ([hintScreenID isEqualToString:@"HEADUNIT_USB_SIM"]) {
         return nil;
     }
 
-    NSString *targetUID = hintScreenID.length ? hintScreenID : nil;
+    NSString *avUID = nil;
     Class avExtCls = NSClassFromString(@"AVExternalDevice");
-    if (!targetUID.length && avExtCls && [avExtCls respondsToSelector:@selector(currentCarPlayExternalDevice)]) {
+    if (avExtCls && [avExtCls respondsToSelector:@selector(currentCarPlayExternalDevice)]) {
         AVExternalDevice *ext = [avExtCls currentCarPlayExternalDevice];
         if (ext && [ext respondsToSelector:@selector(screenIDs)]) {
-            targetUID = [[ext screenIDs] firstObject];
+            avUID = [[ext screenIDs] firstObject];
         }
     }
 
-    // Tier 1: Authoritative FBDisplayManager connectedIdentities where [identity isCarDisplay] == YES
-    // (returns stable canonical FBSDisplayConfiguration & FBSDisplayIdentity so UIRootSceneWindow never thrashes!)
+    Class caDispCls = NSClassFromString(@"CADisplay");
+    if (!caDispCls || ![caDispCls respondsToSelector:@selector(displays)]) {
+        return nil;
+    }
+    CADisplay *mainCAD = [caDispCls respondsToSelector:@selector(mainDisplay)] ? [caDispCls mainDisplay] : nil;
+    NSArray<CADisplay *> *allDisplays = [caDispCls displays];
+
+    // Tier 1: Exact match on AVExternalDevice.currentCarPlayExternalDevice.screenIDs.firstObject (CBSpringBoard16 method!)
+    if (avUID.length) {
+        for (CADisplay *cad in allDisplays) {
+            if (mainCAD && cad.displayId == mainCAD.displayId) continue;
+            if ([cad respondsToSelector:@selector(uniqueId)] && [[cad uniqueId] isEqualToString:avUID]) {
+                if (outKey) *outKey = avUID;
+                return cad;
+            }
+        }
+    }
+
+    // Tier 2: Exact match on hintScreenID reported by CarPlay.app's DBDashboard
+    if (hintScreenID.length) {
+        for (CADisplay *cad in allDisplays) {
+            if (mainCAD && cad.displayId == mainCAD.displayId) continue;
+            if ([cad respondsToSelector:@selector(uniqueId)] && [[cad uniqueId] isEqualToString:hintScreenID]) {
+                if (outKey) *outKey = hintScreenID;
+                return cad;
+            }
+        }
+    }
+
+    // Tier 3: Extract underlying CADisplay from FBDisplayManager's isCarDisplay identity
     FBDisplayManager *fbm = [NSClassFromString(@"FBDisplayManager") sharedInstance];
     if (fbm && [fbm respondsToSelector:@selector(connectedIdentities)] &&
         [fbm respondsToSelector:@selector(configurationForIdentity:)]) {
-        FBSDisplayConfiguration *fallbackCarCfg = nil;
         for (FBSDisplayIdentity *ident in [fbm connectedIdentities]) {
             if ([ident respondsToSelector:@selector(isCarDisplay)] && [ident isCarDisplay]) {
                 FBSDisplayConfiguration *cfg = [fbm configurationForIdentity:ident];
-                if (!cfg) continue;
-                NSString *hw = [cfg respondsToSelector:@selector(hardwareIdentifier)] ? [cfg hardwareIdentifier] : nil;
-                if (targetUID.length && hw.length && [hw isEqualToString:targetUID]) {
-                    if (outKey) *outKey = hw;
-                    return cfg;
+                if (cfg && [cfg respondsToSelector:@selector(CADisplay)]) {
+                    CADisplay *cad = [cfg CADisplay];
+                    if (cad && (!mainCAD || cad.displayId != mainCAD.displayId)) {
+                        NSString *k = ([cad respondsToSelector:@selector(uniqueId)] && [cad uniqueId].length)
+                            ? [cad uniqueId] : (avUID ?: hintScreenID ?: @"carDisplay");
+                        if (outKey) *outKey = k;
+                        return cad;
+                    }
                 }
-                if (!fallbackCarCfg) fallbackCarCfg = cfg;
             }
-        }
-        if (fallbackCarCfg) {
-            NSString *hw = [fallbackCarCfg respondsToSelector:@selector(hardwareIdentifier)] ? [fallbackCarCfg hardwareIdentifier] : nil;
-            if (outKey) *outKey = hw.length ? hw : (targetUID ?: @"carDisplay");
-            return fallbackCarCfg;
         }
     }
 
-    // Tier 2: CarBridge CBSpringBoard16 method — [CADisplay displays] matching targetUID
-    Class caDispCls = NSClassFromString(@"CADisplay");
-    Class fbsCfgCls = NSClassFromString(@"FBSDisplayConfiguration");
-    CADisplay *mainCAD = (caDispCls && [caDispCls respondsToSelector:@selector(mainDisplay)]) ? [caDispCls mainDisplay] : nil;
-
-    if (caDispCls && fbsCfgCls && [caDispCls respondsToSelector:@selector(displays)] &&
-        [fbsCfgCls instancesRespondToSelector:@selector(initWithCADisplay:isMainDisplay:)]) {
-        NSArray<CADisplay *> *allDisplays = [caDispCls displays];
-        if (targetUID.length) {
-            for (CADisplay *cad in allDisplays) {
-                if ([cad respondsToSelector:@selector(uniqueId)] && [[cad uniqueId] isEqualToString:targetUID]) {
-                    if (self.externalCarDisplayConfig && [self.mountedCarDisplayKey isEqualToString:targetUID]) {
-                        if (outKey) *outKey = targetUID;
-                        return self.externalCarDisplayConfig;
-                    }
-                    FBSDisplayConfiguration *cfg = [[fbsCfgCls alloc] initWithCADisplay:cad isMainDisplay:NO];
-                    if (cfg) {
-                        if (outKey) *outKey = targetUID;
-                        return cfg;
-                    }
-                }
-            }
-        }
-        // Tier 3: Any external non-main CADisplay when CarPlay.app explicitly sent CP_ATTACH
-        for (CADisplay *cad in allDisplays) {
-            if (mainCAD && cad.displayId == mainCAD.displayId) continue;
-            if (cad.bounds.size.width >= 400 && cad.bounds.size.height >= 240) {
-                NSString *k = ([cad respondsToSelector:@selector(uniqueId)] && [cad uniqueId].length)
-                    ? [cad uniqueId] : [NSString stringWithFormat:@"cad-%u", cad.displayId];
-                if (self.externalCarDisplayConfig && [self.mountedCarDisplayKey isEqualToString:k]) {
-                    if (outKey) *outKey = k;
-                    return self.externalCarDisplayConfig;
-                }
-                FBSDisplayConfiguration *cfg = [[fbsCfgCls alloc] initWithCADisplay:cad isMainDisplay:NO];
-                if (cfg) {
-                    if (outKey) *outKey = k;
-                    return cfg;
-                }
-            }
+    // Tier 4: Any external non-main CADisplay >= 400x240 when CarPlay.app explicitly sent CP_ATTACH
+    for (CADisplay *cad in allDisplays) {
+        if (mainCAD && cad.displayId == mainCAD.displayId) continue;
+        if (cad.bounds.size.width >= 400 && cad.bounds.size.height >= 240) {
+            NSString *k = ([cad respondsToSelector:@selector(uniqueId)] && [cad uniqueId].length)
+                ? [cad uniqueId] : [NSString stringWithFormat:@"cad-%u", cad.displayId];
+            if (outKey) *outKey = k;
+            return cad;
         }
     }
     return nil;
 }
 
-#pragma mark - Mount Workspace & Floating Waze Bubble onto Real CarPlay External Display (or Off-Screen USB Head-Unit)
+#pragma mark - Mount Workspace & Floating Speed Bubble onto Real CarPlay External Display (or Off-Screen USB Head-Unit)
 
 - (void)ensureWorkspaceAndMountingWithContentFrame:(CGRect)contentFrame
                                     fullScreenSize:(CGSize)fullSize
@@ -292,19 +400,18 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     }
 
     NSString *resolvedKey = nil;
-    FBSDisplayConfiguration *carDispCfg = [self resolveExternalCarPlayDisplayConfigurationWithHint:screenID
-                                                                                       resolvedKey:&resolvedKey];
-    if (carDispCfg) {
+    CADisplay *carCAD = [self resolveExternalCarPlayCADisplayWithHint:screenID resolvedKey:&resolvedKey];
+    Class fbsCfgCls = NSClassFromString(@"FBSDisplayConfiguration");
+
+    if (carCAD && fbsCfgCls && [fbsCfgCls instancesRespondToSelector:@selector(initWithCADisplay:isMainDisplay:)]) {
         self.isConnectedToExternalCarPlay = YES;
-        CGRect dispBounds = carDispCfg.bounds;
-        if (dispBounds.size.width > 200 && dispBounds.size.height > 180) {
-            fullSize = dispBounds.size;
+        CGRect cadBounds = carCAD.bounds;
+        if (cadBounds.size.width > 200 && cadBounds.size.height > 180) {
+            fullSize = cadBounds.size;
             self.currentFullScreenSize = fullSize;
         }
         if (!resolvedKey.length) resolvedKey = screenID.length ? screenID : @"carDisplay";
 
-        // Compute visible CarPlay ViewArea (supports VinFast VF8 partial split-card mode {{194.7, 21.3}, {436.7, 322.0}}
-        // as well as fullscreen mode {{0, 0}, {640, 360}}) so Floating Waze Bubble is never clipped off-card!
         CGFloat dockEst = (contentFrame.size.height < 400.0) ? 45.0 : 58.0;
         CGRect visRect = contentFrame;
         if (dockRight) {
@@ -315,52 +422,44 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             visRect.size.width += dx;
         }
 
-        BOOL needRecreateWindows = (!self.carWorkspaceWindow ||
-                                    !self.mountedCarDisplayKey.length ||
-                                    ![self.mountedCarDisplayKey isEqualToString:resolvedKey]);
-        self.externalCarDisplayConfig = carDispCfg;
-        self.mountedCarDisplayKey = resolvedKey;
-
-        if (needRecreateWindows) {
+        BOOL needCreateWindow = (!self.carRootWindow ||
+                                 !self.mountedCarDisplayKey.length ||
+                                 ![self.mountedCarDisplayKey isEqualToString:resolvedKey]);
+        if (needCreateWindow) {
             [self teardownCarDisplayWindowsOnly];
+            [self markCarPlaySessionGuardActive:YES];
+
+            FBSDisplayConfiguration *carDispCfg = [[fbsCfgCls alloc] initWithCADisplay:carCAD isMainDisplay:NO];
+            self.externalCarDisplayConfig = carDispCfg;
+            self.mountedCarDisplayKey = resolvedKey;
+
             Class rootWinCls = CAEnsureCarPlayRootSceneWindowClass();
+            UIWindow *rootWin = [(UIRootSceneWindow *)[rootWinCls alloc] initWithDisplayConfiguration:carDispCfg];
+            rootWin.backgroundColor = [UIColor clearColor];
+            rootWin.layer.masksToBounds = YES;
 
-            // 1. Workspace UIRootSceneWindow — strictly sized to contentFrame (EXCLUDING 58pt CarPlay Dock!)
-            // so backboardd ALWAYS delivers Dock touches directly to com.apple.CarPlayApp!
-            UIWindow *wsWin = [(UIRootSceneWindow *)[rootWinCls alloc] initWithDisplayConfiguration:carDispCfg];
-            wsWin.backgroundColor = [UIColor clearColor];
-            wsWin.windowLevel = UIWindowLevelNormal + 25.0;
-            wsWin.layer.masksToBounds = YES;
-            CACarPlayRootHostVC *wsHostVC = [[CACarPlayRootHostVC alloc] init];
-            wsHostVC.view.backgroundColor = [UIColor clearColor];
-            wsWin.rootViewController = wsHostVC;
-
+            // CRITICAL (CBSpringBoard16 ground truth): NEVER assign rootWin.rootViewController and NEVER mutate rootWin.frame!
+            // UIRootSceneWindow owns a full-display CAContext ({0,0,fullSize.width,fullSize.height}); adding subviews directly
+            // with explicit contentFrame preserves non-zero bounds and passes touches outside contentFrame straight to CarPlay.app!
             [self.carWorkspace willMoveToParentViewController:nil];
             [self.carWorkspace.view removeFromSuperview];
             [self.carWorkspace removeFromParentViewController];
 
-            [wsHostVC addChildViewController:self.carWorkspace];
-            self.carWorkspace.view.frame = CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height);
-            self.carWorkspace.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [wsHostVC.view addSubview:self.carWorkspace.view];
-            [self.carWorkspace didMoveToParentViewController:wsHostVC];
-
-            wsWin.frame = contentFrame;
-            wsWin.hidden = !self.overlayVisible;
-            self.carWorkspaceWindow = wsWin;
-
-            // 2. Tight Floating Waze Bubble UIRootSceneWindow — sized ONLY to the pill rect (e.g. 140x56pt)
-            // so touches outside the pill pass straight through backboardd to CarPlay.app or carWorkspaceWindow!
-            UIWindow *bubWin = [(UIRootSceneWindow *)[rootWinCls alloc] initWithDisplayConfiguration:carDispCfg];
-            bubWin.backgroundColor = [UIColor clearColor];
-            bubWin.windowLevel = UIWindowLevelNormal + 65.0;
-            CACarPlayRootHostVC *bubHostVC = [[CACarPlayRootHostVC alloc] init];
-            bubHostVC.view.backgroundColor = [UIColor clearColor];
-            bubWin.rootViewController = bubHostVC;
+            self.carWorkspace.view.autoresizingMask = UIViewAutoresizingNone;
+            self.carWorkspace.view.frame = contentFrame;
+            self.carWorkspace.view.layer.cornerRadius = 12.0;
+            if (@available(iOS 13.0, *)) {
+                self.carWorkspace.view.layer.cornerCurve = kCACornerCurveContinuous;
+            }
+            self.carWorkspace.view.layer.masksToBounds = YES;
+            self.carWorkspace.view.hidden = !self.overlayVisible;
+            [rootWin addSubview:self.carWorkspace.view];
+            [self.carWorkspace.view setNeedsLayout];
+            [self.carWorkspace.view layoutIfNeeded];
 
             CAWazeBubbleView *bubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
             bubble.dockOnRightEdge = dockRight;
-            bubble.hostTightWindow = bubWin;
+            bubble.hostTightWindow = nil;
             bubble.externalScreenSize = fullSize;
             bubble.externalVisibleRect = visRect;
             __weak typeof(self) weakSelf = self;
@@ -369,38 +468,48 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 if (!strongSelf || !strongSelf.carWorkspace) return;
                 if (!strongSelf.overlayVisible) {
                     strongSelf.overlayVisible = YES;
-                    strongSelf.carWorkspaceWindow.hidden = NO;
+                    [strongSelf syncCarRootWindowVisibility];
                 }
-                [strongSelf.carWorkspace focusOrSplitWithWazeApp];
+                [strongSelf.carWorkspace focusOrSplitWithPreferredMapApp];
                 [strongSelf snapshotActiveSessionForWirelessResume];
                 [strongSelf broadcastStateToCarPlayApp];
             };
-            [bubHostVC.view addSubview:bubble];
+            [rootWin addSubview:bubble];
             self.carWazeBubble = bubble;
-            self.carBubbleWindow = bubWin;
+            self.carRootWindow = rootWin;
             [bubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
+            [self syncCarRootWindowVisibility];
+            [self updateAutoDimPhoneState];
 
-            CALogInfo(@"CARPLAY", @"Mounted UIRootSceneWindow onto REAL CarPlay display [%@]: disp=%@ contentFrame=%@ dockRight=%d screenID=%@",
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(26.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self markCarPlaySessionGuardActive:NO];
+            });
+
+            CALogInfo(@"CARPLAY", @"Mounted CBSpringBoard16-style UIRootSceneWindow onto CarPlay CADisplay [%@]: cad=%@ winBounds=%@ wsFrame=%@ wsBounds=%@ dockRight=%d key=%@",
                       wireless ? @"WIRELESS AirPlay2" : @"USB WIRED",
-                      NSStringFromCGSize(fullSize),
-                      NSStringFromCGRect(contentFrame),
+                      NSStringFromCGRect(cadBounds),
+                      NSStringFromCGRect(rootWin.bounds),
+                      NSStringFromCGRect(self.carWorkspace.view.frame),
+                      NSStringFromCGRect(self.carWorkspace.view.bounds),
                       dockRight,
-                      screenID ?: @"auto");
+                      resolvedKey);
         } else {
-            self.carWorkspaceWindow.frame = contentFrame;
-            self.carWorkspace.view.frame = CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height);
-            self.carWorkspaceWindow.hidden = !self.overlayVisible;
+            if (!CGRectEqualToRect(self.carWorkspace.view.frame, contentFrame)) {
+                self.carWorkspace.view.frame = contentFrame;
+                [self.carWorkspace.view setNeedsLayout];
+                [self.carWorkspace.view layoutIfNeeded];
+            }
             if (self.carWazeBubble) {
                 self.carWazeBubble.dockOnRightEdge = dockRight;
                 self.carWazeBubble.externalScreenSize = fullSize;
                 self.carWazeBubble.externalVisibleRect = visRect;
                 [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
             }
+            [self syncCarRootWindowVisibility];
         }
     } else {
-        // Off-screen USB PC Head-Unit Simulator mode: mount inside a non-interactive off-screen UIWindow at (-3000, -3000)
-        // so _UIScenePresentationView has a valid UIWindow (keeping Metal/OpenGL GPU IOSurface layers live at 60fps!)
-        // while ZERO pixels or touches ever touch the visible iPhone screen!
+        // Off-screen USB PC Head-Unit Simulator mode (-3000, -3000): direct subview without rootViewController
+        // so UIWindowScene never collapses or clamps carWorkspace.view.bounds!
         self.isConnectedToExternalCarPlay = [screenID isEqualToString:@"HEADUNIT_USB_SIM"];
         if (!self.offscreenHeadUnitWindow) {
             UIWindowScene *mainWS = nil;
@@ -415,40 +524,46 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 : [[UIWindow alloc] initWithFrame:CGRectMake(-3000.0, -3000.0, contentFrame.size.width, contentFrame.size.height)];
             offWin.windowLevel = UIWindowLevelNormal - 100.0;
             offWin.userInteractionEnabled = NO;
-            offWin.clipsToBounds = YES;
-            CACarPlayRootHostVC *offVC = [[CACarPlayRootHostVC alloc] init];
-            offWin.rootViewController = offVC;
+            offWin.backgroundColor = [UIColor clearColor];
+            offWin.clipsToBounds = NO;
             offWin.hidden = NO;
             self.offscreenHeadUnitWindow = offWin;
         }
         self.offscreenHeadUnitWindow.frame = CGRectMake(-3000.0, -3000.0, contentFrame.size.width, contentFrame.size.height);
-        UIViewController *offVC = self.offscreenHeadUnitWindow.rootViewController;
-        if (self.carWorkspace.parentViewController != offVC) {
+        if (self.carWorkspace.view.superview != self.offscreenHeadUnitWindow) {
             [self.carWorkspace willMoveToParentViewController:nil];
             [self.carWorkspace.view removeFromSuperview];
             [self.carWorkspace removeFromParentViewController];
-            [offVC addChildViewController:self.carWorkspace];
-            [offVC.view addSubview:self.carWorkspace.view];
-            [self.carWorkspace didMoveToParentViewController:offVC];
+            [self.offscreenHeadUnitWindow addSubview:self.carWorkspace.view];
         }
+        self.carWorkspace.view.autoresizingMask = UIViewAutoresizingNone;
+        self.carWorkspace.view.hidden = NO;
         self.carWorkspace.view.frame = CGRectMake(0, 0, contentFrame.size.width, contentFrame.size.height);
         [self.carWorkspace.view setNeedsLayout];
         [self.carWorkspace.view layoutIfNeeded];
     }
 
-    // Wireless CarPlay Auto-Resume within 90s of a transient Wi-Fi drop
+    // Wireless CarPlay Auto-Resume within 90s OR Auto-Open Split on Connect (guarded by Boot Crash-Loop Watchdog)
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (isNewWorkspace && [CAPrefs shared].wirelessAutoResume &&
-        self.savedOverlayVisible && (now - self.savedSnapshotAt) <= 90.0) {
-        self.overlayVisible = YES;
-        if (self.carWorkspaceWindow) self.carWorkspaceWindow.hidden = NO;
-        if (self.savedMode == CAWorkspaceModeSplitScreen) {
-            CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Auto-restoring Split-Screen %@ + %@",
-                      self.savedLeftBundleID, self.savedRightBundleID);
-            [self.carWorkspace openSplitScreenWithLeft:self.savedLeftBundleID right:self.savedRightBundleID];
-        } else if (self.savedMode == CAWorkspaceModeSingleApp && self.savedSingleBundleID.length) {
-            CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Auto-restoring Single-App %@", self.savedSingleBundleID);
-            [self.carWorkspace openSingleApp:self.savedSingleBundleID];
+    if (isNewWorkspace && !self.bootAutoOpenSuppressed) {
+        if ([CAPrefs shared].wirelessAutoResume && self.savedOverlayVisible && (now - self.savedSnapshotAt) <= 90.0) {
+            self.overlayVisible = YES;
+            [self syncCarRootWindowVisibility];
+            if (self.savedMode == CAWorkspaceModeSplitScreen) {
+                CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Auto-restoring Split-Screen %@ + %@",
+                          self.savedLeftBundleID, self.savedRightBundleID);
+                [self.carWorkspace openSplitScreenWithLeft:self.savedLeftBundleID right:self.savedRightBundleID];
+            } else if (self.savedMode == CAWorkspaceModeSingleApp && self.savedSingleBundleID.length) {
+                CALogInfo(@"CARPLAY", @"[WIRELESS RESUME] Auto-restoring Single-App %@", self.savedSingleBundleID);
+                [self.carWorkspace openSingleApp:self.savedSingleBundleID];
+            }
+        } else if (carCAD != nil && [CAPrefs shared].autoOpenSplitOnConnect) {
+            self.overlayVisible = YES;
+            [self syncCarRootWindowVisibility];
+            CALogInfo(@"CARPLAY", @"[AUTO-SPLIT] Auto-opening Split-Screen on CarPlay connect: %@ + %@",
+                      [CAPrefs shared].leftBundleID, [self.carWorkspace preferredMapBundleID]);
+            [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
+                                                 right:[self.carWorkspace preferredMapBundleID]];
         }
     }
 
@@ -456,11 +571,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self broadcastStateToCarPlayApp];
 
     [[CAIPCBridge shared] setGPSFallbackActive:YES];
-    if ([CAPrefs shared].wazeBubbleEnabled && [CAPrefs shared].wazeKeepAliveBackground) {
+    if ([CAPrefs shared].wazeKeepAliveBackground) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (self.carWorkspace != nil) {
-                [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:@"com.waze.iphone"];
-            }
+            [self syncMapBackgroundKeepAlive];
         });
     }
 }
@@ -483,7 +596,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.hudLabel = lbl;
     }
     self.hudLabel.hidden = NO;
-    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v2.0 %@ %.0fx%.0f | Scale %.0f%% ",
+    self.hudLabel.text = [NSString stringWithFormat:@" CarAir v2.1 %@ %.0fx%.0f | Scale %.0f%% ",
                           self.isWirelessSession ? @"WIFI" : @"USB",
                           self.currentContentFrame.size.width,
                           self.currentContentFrame.size.height,
@@ -519,14 +632,61 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                             screenID:screenID];
     if (!self.carWorkspace) return;
 
+    BOOL wasVisible = self.overlayVisible;
     self.overlayVisible = YES;
-    if (self.carWorkspaceWindow) {
-        self.carWorkspaceWindow.hidden = NO;
-    }
-    if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
-        [self.carWorkspace openSplitScreenWithLeft:bundleID right:self.carWorkspace.rightBundleID];
+    [self syncCarRootWindowVisibility];
+    [self.carWorkspace.view setNeedsLayout];
+    [self.carWorkspace.view layoutIfNeeded];
+
+    // If Split-Screen is ALREADY visible on screen and user taps an app in the CarPlay Dock:
+    // - Tapping a Map app (Waze / Google Maps) switches the Map pane to that Map app!
+    // - Tapping a Media app (YouTube / Safari / VidHub) switches the Media pane to that app!
+    // If overlay was hidden (user tapped an icon on CarPlay Home), open that app directly!
+    if (wasVisible && self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
+        if ([CAPrefs isNavigationBundleID:bundleID]) {
+            [self.carWorkspace selectAndApplyPreferredMapBundleID:bundleID];
+        } else {
+            NSString *mapPane = [CAPrefs isNavigationBundleID:self.carWorkspace.rightBundleID]
+                ? self.carWorkspace.rightBundleID
+                : ([CAPrefs isNavigationBundleID:self.carWorkspace.leftBundleID]
+                   ? self.carWorkspace.leftBundleID : [self.carWorkspace preferredMapBundleID]);
+            [self.carWorkspace openSplitScreenWithLeft:bundleID right:mapPane];
+        }
     } else {
         [self.carWorkspace openSingleApp:bundleID];
+    }
+    [self snapshotActiveSessionForWirelessResume];
+    [self broadcastStateToCarPlayApp];
+}
+
+- (void)handleCarPlayOpenSplitWithBundleID:(NSString *)bundleID
+                              contentFrame:(CGRect)contentFrame
+                            fullScreenSize:(CGSize)fullSize
+                                 dockRight:(BOOL)dockRight
+                                  wireless:(BOOL)wireless
+                                  screenID:(NSString *)screenID {
+    if (!bundleID.length) return;
+    [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
+                                      fullScreenSize:fullSize
+                                           dockRight:dockRight
+                                            wireless:wireless
+                                            screenID:screenID];
+    if (!self.carWorkspace) return;
+
+    self.overlayVisible = YES;
+    [self syncCarRootWindowVisibility];
+    [self.carWorkspace.view setNeedsLayout];
+    [self.carWorkspace.view layoutIfNeeded];
+
+    if ([CAPrefs isNavigationBundleID:bundleID]) {
+        [[CAPrefs shared] selectPreferredMapBundleID:bundleID];
+        NSString *mediaBid = [CAPrefs shared].leftBundleID;
+        if ([mediaBid isEqualToString:bundleID] || [CAPrefs isNavigationBundleID:mediaBid]) {
+            mediaBid = @"com.google.ios.youtube";
+        }
+        [self.carWorkspace openSplitScreenWithLeft:mediaBid right:bundleID];
+    } else {
+        [self.carWorkspace openSplitScreenWithLeft:bundleID right:[self.carWorkspace preferredMapBundleID]];
     }
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
@@ -546,9 +706,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     if (!self.overlayVisible) {
         self.overlayVisible = YES;
-        if (self.carWorkspaceWindow) self.carWorkspaceWindow.hidden = NO;
-        [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
-                                             right:[CAPrefs shared].rightBundleID];
+        [self syncCarRootWindowVisibility];
+        [self.carWorkspace.view setNeedsLayout];
+        [self.carWorkspace.view layoutIfNeeded];
+        NSString *rBid = [[CAAppLauncher shared] isAppInstalled:[CAPrefs shared].rightBundleID]
+            ? [CAPrefs shared].rightBundleID : [self.carWorkspace preferredMapBundleID];
+        [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID right:rBid];
     } else if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
         if (self.carWorkspace.leftBundleID.length) {
             [self.carWorkspace openSingleApp:self.carWorkspace.leftBundleID];
@@ -563,16 +726,76 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self broadcastStateToCarPlayApp];
 }
 
-- (void)handleCarPlayHomeOrHide {
-    if (!self.overlayVisible) return;
-    self.overlayVisible = NO;
-    if (self.carWorkspaceWindow) {
-        self.carWorkspaceWindow.hidden = YES;
+- (void)handleCarPlayPresentQuickPickerWithContentFrame:(CGRect)contentFrame
+                                         fullScreenSize:(CGSize)fullSize
+                                              dockRight:(BOOL)dockRight
+                                               wireless:(BOOL)wireless
+                                               screenID:(NSString *)screenID {
+    [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
+                                      fullScreenSize:fullSize
+                                           dockRight:dockRight
+                                            wireless:wireless
+                                            screenID:screenID];
+    if (!self.carWorkspace) return;
+
+    if (!self.overlayVisible) {
+        self.overlayVisible = YES;
+        [self syncCarRootWindowVisibility];
+        [self.carWorkspace.view setNeedsLayout];
+        [self.carWorkspace.view layoutIfNeeded];
+        if (self.carWorkspace.mode == CAWorkspaceModeHomeGrid) {
+            [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
+                                                 right:[self.carWorkspace preferredMapBundleID]];
+        }
     }
+    [self.carWorkspace presentInlineAppPickerMenu];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
-    CALogInfo(@"CARPLAY", @"Hid CarAir workspace window to reveal native CarPlay.app Home (Waze Bubble remains live).");
 }
+
+- (void)handleCarPlayHomeOrHide {
+    if (!self.overlayVisible) return;
+    [self.carWorkspace dismissInlinePicker];
+    [self.carWorkspace hideOnCarKeyboardForBundleID:nil];
+    self.overlayVisible = NO;
+    [self syncCarRootWindowVisibility];
+    [self snapshotActiveSessionForWirelessResume];
+    [self broadcastStateToCarPlayApp];
+    CALogInfo(@"CARPLAY", @"Hid CarAir workspace view to reveal native CarPlay.app Home (Speed Bubble remains live).");
+}
+
+#pragma mark - On-Car Touch Keyboard Routing
+
+- (void)handleClientTextInputDidFocusForBundleID:(NSString *)bundleID currentText:(NSString *)text {
+    if (!bundleID.length || ![CAPrefs shared].onCarKeyboardEnabled) return;
+    if (self.overlayVisible && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:bundleID]) {
+        [self.carWorkspace showOnCarKeyboardForBundleID:bundleID previewText:text];
+    }
+    if ([CADeskSimulatorManager shared].isPresentingSimulator &&
+        [[CADeskSimulatorManager shared].deskWorkspace isBundleIDCurrentlyVisible:bundleID]) {
+        [[CADeskSimulatorManager shared].deskWorkspace showOnCarKeyboardForBundleID:bundleID previewText:text];
+    }
+}
+
+- (void)handleClientTextInputDidChangeForBundleID:(NSString *)bundleID currentText:(NSString *)text {
+    if (self.carWorkspace) {
+        [self.carWorkspace updateOnCarKeyboardPreviewForBundleID:bundleID text:text];
+    }
+    if ([CADeskSimulatorManager shared].deskWorkspace) {
+        [[CADeskSimulatorManager shared].deskWorkspace updateOnCarKeyboardPreviewForBundleID:bundleID text:text];
+    }
+}
+
+- (void)handleClientTextInputDidBlurForBundleID:(NSString *)bundleID {
+    if (self.carWorkspace) {
+        [self.carWorkspace hideOnCarKeyboardForBundleID:bundleID];
+    }
+    if ([CADeskSimulatorManager shared].deskWorkspace) {
+        [[CADeskSimulatorManager shared].deskWorkspace hideOnCarKeyboardForBundleID:bundleID];
+    }
+}
+
+#pragma mark - Wireless Grace & Session Teardown
 
 - (void)cancelWirelessGraceTimer {
     if (self.wirelessGraceTimer) {
@@ -619,15 +842,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         [self.carWazeBubble removeFromSuperview];
         self.carWazeBubble = nil;
     }
-    if (self.carBubbleWindow) {
-        self.carBubbleWindow.hidden = YES;
-        self.carBubbleWindow.rootViewController = nil;
-        self.carBubbleWindow = nil;
+    if (self.carWorkspace) {
+        [self.carWorkspace.view removeFromSuperview];
     }
-    if (self.carWorkspaceWindow) {
-        self.carWorkspaceWindow.hidden = YES;
-        self.carWorkspaceWindow.rootViewController = nil;
-        self.carWorkspaceWindow = nil;
+    if (self.carRootWindow) {
+        self.carRootWindow.hidden = YES;
+        self.carRootWindow = nil;
     }
     self.externalCarDisplayConfig = nil;
     self.mountedCarDisplayKey = nil;
@@ -635,6 +855,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleCarPlayDetach {
     [self cancelWirelessGraceTimer];
+    [self markCarPlaySessionGuardActive:NO];
+    [self restorePhoneBrightnessIfNeeded];
     [self snapshotActiveSessionForWirelessResume];
 
     CALogInfo(@"CARPLAY", @"Detaching CarAir CarPlay session and restoring hosted phone scenes.");
@@ -642,9 +864,15 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.isConnectedToExternalCarPlay = NO;
     self.isWirelessSession = NO;
     self.currentScreenID = nil;
+    self.bootAutoOpenSuppressed = NO;
 
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
+        if (self.activeKeepAliveMapBid.length) {
+            [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:self.activeKeepAliveMapBid];
+            self.activeKeepAliveMapBid = nil;
+        }
         [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.waze.iphone"];
+        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:@"com.google.Maps"];
         [[CAIPCBridge shared] setGPSFallbackActive:NO];
     }
 
@@ -658,7 +886,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self teardownCarDisplayWindowsOnly];
     if (self.offscreenHeadUnitWindow) {
         self.offscreenHeadUnitWindow.hidden = YES;
-        self.offscreenHeadUnitWindow.rootViewController = nil;
         self.offscreenHeadUnitWindow = nil;
     }
     self.hudLabel = nil;
@@ -666,6 +893,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
+    [self syncMapBackgroundKeepAlive];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
 }

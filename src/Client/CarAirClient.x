@@ -19,6 +19,10 @@ static BOOL gIsWazeApp = NO;
 
 static int gClientUDPSock = -1;
 static struct sockaddr_in gSBAddr;
+static int gClientKBSock = -1;
+static uint16_t gClientKBPort = 0;
+static dispatch_queue_t gClientKBQueue = nil;
+static dispatch_source_t gClientKBSource = nil;
 
 static void CAEnsureClientUDPSocket(void) {
     static dispatch_once_t onceToken;
@@ -140,6 +144,209 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
         gLastLoggedAudioSig = [sig copy];
         CALogInfo(@"AUDIO", @"Adjusted AVAudioSession (%@): %@", gIsNavigationApp ? @"Nav+Duck" : @"Media+Mix", sig);
     }
+}
+
+#pragma mark - On-Car Touch Keyboard Client Responder Bridge (Avangelista/CarTube Referenced)
+
+static UIResponder *CAFindFirstResponderInView(UIView *v) {
+    if (!v) return nil;
+    if ([v isFirstResponder]) return v;
+    for (UIView *sub in v.subviews) {
+        UIResponder *found = CAFindFirstResponderInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIResponder *CACurrentKeyInputFirstResponder(void) {
+    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            [wins addObjectsFromArray:((UIWindowScene *)sc).windows];
+        }
+    }
+    if (!wins.count) {
+        [wins addObjectsFromArray:[UIApplication sharedApplication].windows];
+    }
+    SEL frSel = NSSelectorFromString(@"_firstResponder");
+    for (UIWindow *w in wins) {
+        if ([w respondsToSelector:frSel]) {
+            id r = ((id (*)(id, SEL))objc_msgSend)(w, frSel);
+            if ([r isKindOfClass:[UIResponder class]] && [r conformsToProtocol:@protocol(UIKeyInput)]) {
+                return (UIResponder *)r;
+            }
+        }
+        UIResponder *walked = CAFindFirstResponderInView(w);
+        if (walked && [walked conformsToProtocol:@protocol(UIKeyInput)]) {
+            return walked;
+        }
+    }
+    return nil;
+}
+
+static NSString *CAExtractTextFromResponder(UIResponder *r) {
+    if (!r) return @"";
+    if ([r isKindOfClass:[UITextField class]]) {
+        return CASanitizeField(((UITextField *)r).text ?: @"");
+    }
+    if ([r isKindOfClass:[UITextView class]]) {
+        return CASanitizeField(((UITextView *)r).text ?: @"");
+    }
+    if ([r respondsToSelector:@selector(text)]) {
+        id t = [(id)r performSelector:@selector(text)];
+        if ([t isKindOfClass:[NSString class]]) return CASanitizeField(t);
+    }
+    return @"";
+}
+
+static void CANotifyResponderTextChanged(UIResponder *r, NSString *bundleID) {
+    if ([r isKindOfClass:[UITextField class]]) {
+        [(UITextField *)r sendActionsForControlEvents:UIControlEventEditingChanged];
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:r];
+    } else if ([r isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)r;
+        if ([tv.delegate respondsToSelector:@selector(textViewDidChange:)]) {
+            [tv.delegate textViewDidChange:tv];
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextViewTextDidChangeNotification object:r];
+    }
+    NSString *curTxt = CAExtractTextFromResponder(r);
+    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_TEXT|%@|%@", bundleID, curTxt]);
+}
+
+static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
+    UIResponder *r = CACurrentKeyInputFirstResponder();
+    if ([pkt isEqualToString:@"BLUR"]) {
+        if (r) [r resignFirstResponder];
+        return;
+    }
+    if (!r || ![r conformsToProtocol:@protocol(UIKeyInput)]) return;
+    id<UIKeyInput> keyIn = (id<UIKeyInput>)r;
+
+    if ([pkt hasPrefix:@"KEY|"]) {
+        NSString *ch = [pkt substringFromIndex:4];
+        if (ch.length) {
+            [keyIn insertText:ch];
+            CANotifyResponderTextChanged(r, bundleID);
+        }
+    } else if ([pkt isEqualToString:@"BS"]) {
+        [keyIn deleteBackward];
+        CANotifyResponderTextChanged(r, bundleID);
+    } else if ([pkt isEqualToString:@"CLR"]) {
+        if ([r isKindOfClass:[UITextField class]]) {
+            ((UITextField *)r).text = @"";
+        } else if ([r isKindOfClass:[UITextView class]]) {
+            ((UITextView *)r).text = @"";
+        } else {
+            for (int i = 0; i < 48 && [keyIn hasText]; i++) {
+                [keyIn deleteBackward];
+            }
+        }
+        CANotifyResponderTextChanged(r, bundleID);
+    } else if ([pkt isEqualToString:@"RET"]) {
+        if ([r isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)r;
+            BOOL handled = NO;
+            if ([tf.delegate respondsToSelector:@selector(textFieldShouldReturn:)]) {
+                handled = [tf.delegate textFieldShouldReturn:tf];
+            }
+            [tf sendActionsForControlEvents:UIControlEventEditingDidEndOnExit];
+            if (!handled) {
+                [keyIn insertText:@"\n"];
+            }
+            [tf resignFirstResponder];
+        } else {
+            [keyIn insertText:@"\n"];
+            [r resignFirstResponder];
+        }
+    }
+}
+
+static void CAStartClientKeyboardBridge(NSString *bundleID) {
+    if (!bundleID.length) return;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return;
+        int one = 1;
+        ioctl(fd, FIONBIO, &one);
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(0);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            close(fd);
+            return;
+        }
+        socklen_t alen = sizeof(addr);
+        if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
+            gClientKBPort = ntohs(addr.sin_port);
+        }
+        if (gClientKBPort <= 1024) {
+            close(fd);
+            return;
+        }
+
+        gClientKBSock = fd;
+        gClientKBQueue = dispatch_queue_create("com.carair.client.kb", DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, gClientKBQueue);
+        dispatch_source_set_event_handler(src, ^{
+            char buf[512];
+            while (1) {
+                ssize_t n = recvfrom(gClientKBSock, buf, sizeof(buf) - 1, MSG_DONTWAIT, NULL, NULL);
+                if (n <= 0) break;
+                buf[n] = '\0';
+                NSString *msg = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+                if (msg.length) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        CAHandleIncomingKeyboardPacketOnMain(msg, bundleID);
+                    });
+                }
+            }
+        });
+        dispatch_resume(src);
+        gClientKBSource = src;
+
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_REG|%@|%u", bundleID, gClientKBPort]);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        void (^reportFocus)(void) = ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIResponder *r = CACurrentKeyInputFirstResponder();
+                if (r && gClientKBPort > 1024) {
+                    NSString *txt = CAExtractTextFromResponder(r);
+                    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", bundleID, gClientKBPort, txt]);
+                }
+            });
+        };
+        [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
+        [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
+        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
+
+        void (^reportChange)(void) = ^{
+            UIResponder *r = CACurrentKeyInputFirstResponder();
+            if (r) {
+                CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_TEXT|%@|%@", bundleID, CAExtractTextFromResponder(r)]);
+            }
+        };
+        [nc addObserverForName:UITextFieldTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportChange(); }];
+        [nc addObserverForName:UITextViewTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportChange(); }];
+
+        void (^reportBlur)(void) = ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!CACurrentKeyInputFirstResponder()) {
+                    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_BLUR|%@", bundleID]);
+                }
+            });
+        };
+        [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
+        [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
+        [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
+    });
 }
 
 #pragma mark - Waze Mod v5.23.0 Safe Chained Telemetry Hooks
@@ -888,11 +1095,12 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.0.7 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.1.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
+        CAStartClientKeyboardBridge(bundleID);
 
         [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification
                                                           object:nil

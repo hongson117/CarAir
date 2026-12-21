@@ -294,6 +294,11 @@ wrapEl.addEventListener('dblclick', (ev) => {
   sendCmd(`action=tap&x=${pt.x.toFixed(1)}&y=${pt.y.toFixed(1)}&dbl=1`);
 });
 
+wrapEl.addEventListener('contextmenu', (ev) => {
+  ev.preventDefault();
+  sendCmd('action=picker');
+});
+
 pumpFrame();
 pollStatus();
 setInterval(pollStatus, 1200);

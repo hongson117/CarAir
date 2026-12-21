@@ -71,6 +71,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
 @property (nonatomic, assign) NSTimeInterval lastWazeHookPacketAt;
 @property (nonatomic, assign) NSInteger lastLoggedLimit;
 @property (nonatomic, copy) NSString *lastLoggedAlert;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *clientKeyboardPorts;
 @end
 
 @implementation CAIPCBridge
@@ -93,6 +94,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         _wsListenFD = -1;
         _wsClientFDs = [NSMutableSet set];
         _wsClientSources = [NSMutableDictionary dictionary];
+        _clientKeyboardPorts = [NSMutableDictionary dictionary];
         _lastLoggedLimit = -1;
     }
     return self;
@@ -243,10 +245,73 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         return;
     }
 
+    if ([msg hasPrefix:@"KB_"]) {
+        [self handleClientKeyboardMessage:msg];
+        return;
+    }
+
     if ([msg hasPrefix:@"CP_"]) {
         [self handleCarPlayProcessMessage:msg];
         return;
     }
+}
+
+- (void)handleClientKeyboardMessage:(NSString *)msg {
+    NSArray<NSString *> *parts = [msg componentsSeparatedByString:@"|"];
+    NSString *cmd = parts.firstObject ?: @"";
+    if ([cmd isEqualToString:@"KB_REG"] && parts.count >= 3) {
+        NSString *bid = parts[1];
+        int port = [parts[2] intValue];
+        if (bid.length && port > 1024 && port < 65535) {
+            self.clientKeyboardPorts[bid] = @(port);
+        }
+        return;
+    }
+    if ([cmd isEqualToString:@"KB_FOCUS"] && parts.count >= 3) {
+        NSString *bid = parts[1];
+        int port = [parts[2] intValue];
+        NSString *txt = (parts.count >= 4)
+            ? [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@"|"] : @"";
+        if (bid.length && port > 1024 && port < 65535) {
+            self.clientKeyboardPorts[bid] = @(port);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[CACarPlayManager shared] handleClientTextInputDidFocusForBundleID:bid currentText:txt];
+        });
+        return;
+    }
+    if ([cmd isEqualToString:@"KB_TEXT"] && parts.count >= 2) {
+        NSString *bid = parts[1];
+        NSString *txt = (parts.count >= 3)
+            ? [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@"|"] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[CACarPlayManager shared] handleClientTextInputDidChangeForBundleID:bid currentText:txt];
+        });
+        return;
+    }
+    if ([cmd isEqualToString:@"KB_BLUR"] && parts.count >= 2) {
+        NSString *bid = parts[1];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[CACarPlayManager shared] handleClientTextInputDidBlurForBundleID:bid];
+        });
+        return;
+    }
+}
+
+- (void)sendKeyboardCommand:(NSString *)cmd toBundleID:(NSString *)bundleID {
+    if (!cmd.length || !bundleID.length) return;
+    dispatch_async(self.ipcQueue, ^{
+        NSNumber *portNum = self.clientKeyboardPorts[bundleID];
+        int port = portNum ? portNum.intValue : 0;
+        if (port <= 1024 || self.udpFD < 0) return;
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons((uint16_t)port);
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        NSData *d = [cmd dataUsingEncoding:NSUTF8StringEncoding];
+        sendto(self.udpFD, d.bytes, d.length, MSG_DONTWAIT, (const struct sockaddr *)&dst, sizeof(dst));
+    });
 }
 
 static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
@@ -297,6 +362,20 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                        dockRight:dr
                                                         wireless:wl
                                                         screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_OPEN_SPLIT"] && parts.count >= 2) {
+            NSString *bid = parts[1];
+            CGRect cf = [CACarPlayManager shared].currentContentFrame;
+            CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
+            BOOL dr = [CACarPlayManager shared].isDockOnRight;
+            BOOL wl = [CACarPlayManager shared].isWirelessSession;
+            NSString *sid = @"";
+            CAParseMetricsFields(parts, 2, &cf, &fs, &dr, &wl, &sid);
+            [[CACarPlayManager shared] handleCarPlayOpenSplitWithBundleID:bid
+                                                             contentFrame:cf
+                                                           fullScreenSize:fs
+                                                                dockRight:dr
+                                                                 wireless:wl
+                                                                 screenID:sid];
         } else if ([cmd isEqualToString:@"CP_SPLIT_TOGGLE"]) {
             CGRect cf = [CACarPlayManager shared].currentContentFrame;
             CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
@@ -309,6 +388,18 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                                       dockRight:dr
                                                                        wireless:wl
                                                                        screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_SPLIT_PICKER"]) {
+            CGRect cf = [CACarPlayManager shared].currentContentFrame;
+            CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
+            BOOL dr = [CACarPlayManager shared].isDockOnRight;
+            BOOL wl = [CACarPlayManager shared].isWirelessSession;
+            NSString *sid = @"";
+            CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid);
+            [[CACarPlayManager shared] handleCarPlayPresentQuickPickerWithContentFrame:cf
+                                                                        fullScreenSize:fs
+                                                                             dockRight:dr
+                                                                              wireless:wl
+                                                                              screenID:sid];
         } else if ([cmd isEqualToString:@"CP_HOME"] || [cmd isEqualToString:@"CP_HIDE"]) {
             [[CACarPlayManager shared] handleCarPlayHomeOrHide];
         } else if ([cmd isEqualToString:@"CP_UNAVAILABLE"]) {

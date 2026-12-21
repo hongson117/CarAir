@@ -15,6 +15,7 @@
 
 + (instancetype)shared;
 - (void)start;
+- (BOOL)hasActiveCarPlayOrHeadUnitSession;
 
 // Cross-process IPC handlers invoked from com.apple.CarPlayApp via UDP 127.0.0.1:49721
 - (void)handleCarPlayAttachWithContentFrame:(CGRect)contentFrame
@@ -28,16 +29,32 @@
                         dockRight:(BOOL)dockRight
                          wireless:(BOOL)wireless
                          screenID:(NSString *)screenID;
+- (void)handleCarPlayOpenSplitWithBundleID:(NSString *)bundleID
+                              contentFrame:(CGRect)contentFrame
+                            fullScreenSize:(CGSize)fullSize
+                                 dockRight:(BOOL)dockRight
+                                  wireless:(BOOL)wireless
+                                  screenID:(NSString *)screenID;
 - (void)handleCarPlayToggleSplitWithContentFrame:(CGRect)contentFrame
                                   fullScreenSize:(CGSize)fullSize
                                        dockRight:(BOOL)dockRight
                                         wireless:(BOOL)wireless
                                         screenID:(NSString *)screenID;
+- (void)handleCarPlayPresentQuickPickerWithContentFrame:(CGRect)contentFrame
+                                         fullScreenSize:(CGSize)fullSize
+                                              dockRight:(BOOL)dockRight
+                                               wireless:(BOOL)wireless
+                                               screenID:(NSString *)screenID;
 - (void)handleCarPlayHomeOrHide;
 - (void)handleCarPlayScreenUnavailable;
 - (void)handleCarPlayDetach;
 
-// Fallback direct in-process hooks if DashBoard ever runs in-process on older iOS 15 builds
+// Cross-process On-Car Touch Keyboard handlers invoked from bridged client apps
+- (void)handleClientTextInputDidFocusForBundleID:(NSString *)bundleID currentText:(NSString *)text;
+- (void)handleClientTextInputDidChangeForBundleID:(NSString *)bundleID currentText:(NSString *)text;
+- (void)handleClientTextInputDidBlurForBundleID:(NSString *)bundleID;
+
+// Fallback direct in-process hooks
 - (void)attachToDashboard:(DBDashboard *)dashboard;
 - (void)handleScreenUnavailableForDashboard:(DBDashboard *)dashboard;
 - (void)detachFromDashboard:(DBDashboard *)dashboard;

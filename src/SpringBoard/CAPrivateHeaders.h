@@ -264,6 +264,20 @@ struct SBIconImageInfo {
 - (void)activateWithTransitionContext:(id)ctx;
 - (void)deactivateWithTransitionContext:(id)ctx;
 - (void)invalidate;
+- (void)addObserver:(id)observer;
+- (void)removeObserver:(id)observer;
+@end
+
+@interface SBIconListGridLayoutConfiguration : NSObject
+- (NSUInteger)numberOfPortraitColumns;
+- (NSUInteger)numberOfPortraitRows;
+- (void)setNumberOfPortraitColumns:(NSUInteger)cols;
+- (void)setNumberOfPortraitRows:(NSUInteger)rows;
+@end
+
+@interface SBIconView : UIView
+- (id)icon;
+- (void)setIcon:(id)icon;
 @end
 
 @interface FBSceneManager : NSObject
@@ -426,7 +440,7 @@ struct SBIconImageInfo {
 - (BOOL)isConnectedWirelessly;
 - (BOOL)isRightHandDrive;
 - (NSString *)vehicleID;
-- (CRCarPlayAppPolicy *)policyForApplicationInfo:(DBApplicationInfo *)appInfo;
+- (CRCarPlayAppPolicy *)policyForApplicationInfo:(id)appInfo;
 @end
 
 @interface DBAppDockViewController : UIViewController
@@ -461,7 +475,7 @@ struct SBIconImageInfo {
 - (void)_screenDidBecomeAvailable:(id)arg1;
 - (void)_screenDidBecomeUnavailable:(id)arg1;
 - (void)_updateWindowFrames;
-- (void)_launchAppWithInfo:(DBApplicationInfo *)appInfo forURL:(NSURL *)url;
+- (void)_launchAppWithInfo:(id)appOrLaunchInfo forURL:(NSURL *)url;
 - (void)_homeTapped:(id)sender;
 - (void)_handleHomeEvent:(id)event;
 - (void)_handleReturnToHomeScreenEvent:(id)event;
