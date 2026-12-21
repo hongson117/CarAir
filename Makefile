@@ -15,7 +15,6 @@ CarAirSB_FILES = \
 	src/SpringBoard/CAAppLauncher.m \
 	src/SpringBoard/CAIPCBridge.m \
 	src/SpringBoard/CAWazeBubbleView.m \
-	src/SpringBoard/CARightMenuView.m \
 	src/SpringBoard/CACinemaControlBarView.m \
 	src/SpringBoard/CAOnCarKeyboardView.m \
 	src/SpringBoard/CASceneHostView.m \

@@ -1,5 +1,4 @@
 #import "CACarPlayManager.h"
-#import "CARightMenuView.h"
 #import "CAAppLauncher.h"
 #import "CAIPCBridge.h"
 #import "CAWazeBubbleView.h"
@@ -51,7 +50,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 @interface CACarPlayManager ()
 @property (nonatomic, strong, readwrite) CASplitWorkspaceViewController *carWorkspace;
-@property (nonatomic, strong, readwrite) CARightMenuView *carRightMenuBar;
 @property (nonatomic, assign, readwrite, getter=isOverlayVisible) BOOL overlayVisible;
 @property (nonatomic, assign, readwrite) BOOL isConnectedToExternalCarPlay;
 @property (nonatomic, assign, readwrite) BOOL isWirelessSession;
@@ -190,23 +188,13 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)broadcastStateToCarPlayApp {
     BOOL isSplit = self.overlayVisible && self.carWorkspace && (self.carWorkspace.mode == CAWorkspaceModeSplitScreen);
-    NSString *pkt = [NSString stringWithFormat:@"SB_STATE|visible=%d|split=%d|mode=%ld",
+    BOOL isFull  = [self isCinemaFullMaxCurrentlyActive];
+    NSString *pkt = [NSString stringWithFormat:@"SB_STATE|visible=%d|split=%d|mode=%ld|full=%d",
                      self.overlayVisible ? 1 : 0,
                      isSplit ? 1 : 0,
-                     (long)(self.carWorkspace ? self.carWorkspace.mode : 0)];
+                     (long)(self.carWorkspace ? self.carWorkspace.mode : 0),
+                     isFull ? 1 : 0];
     [self sendUDPToCarPlayApp:pkt];
-}
-
-- (CGFloat)rightMenuBarWidth {
-    return (self.currentContentFrame.size.height > 0 && self.currentContentFrame.size.height < 400.0) ? 38.0 : 44.0;
-}
-
-- (CGRect)rightMenuBarFrame {
-    CGFloat menuW = [self rightMenuBarWidth];
-    return CGRectMake(MAX(0.0, CGRectGetMaxX(self.currentContentFrame) - menuW),
-                      self.currentContentFrame.origin.y,
-                      menuW,
-                      self.currentContentFrame.size.height);
 }
 
 - (BOOL)isCinemaFullMaxCurrentlyActive {
@@ -220,7 +208,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     if ([self isCinemaFullMaxCurrentlyActive] &&
         self.currentFullScreenSize.width > 200.0 &&
         self.currentFullScreenSize.height > 160.0) {
-        // Default Normal Full-Screen: covers both Left CarPlay OEM toolbar and Right Menu Bar,
+        // Default Normal Full-Screen: covers Left CarPlay OEM toolbar cleanly at normal scale,
         // strictly bounded to visible CarPlay point dimensions (e.g. 437x322pt on VinFast VF8 — NEVER pixel size!).
         CGFloat maxW = self.currentFullScreenSize.width;
         CGFloat maxH = self.currentFullScreenSize.height;
@@ -230,11 +218,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
         return CGRectMake(0.0, 0.0, maxW, maxH);
     }
-    CGFloat menuW = [self rightMenuBarWidth];
-    return CGRectMake(self.currentContentFrame.origin.x,
-                      self.currentContentFrame.origin.y,
-                      MAX(140.0, self.currentContentFrame.size.width - menuW),
-                      self.currentContentFrame.size.height);
+    return self.currentContentFrame;
 }
 
 - (BOOL)shouldShowCarBubbleNow {
@@ -252,7 +236,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 - (void)syncCarRootWindowVisibility {
     BOOL bubbleVis = [self shouldShowCarBubbleNow];
     BOOL cinemaFull = [self isCinemaFullMaxCurrentlyActive];
-    BOOL menuVis = self.isConnectedToExternalCarPlay && (self.carRightMenuBar != nil) && !cinemaFull;
 
     if (self.carWorkspace && self.carWorkspace.view) {
         self.carWorkspace.view.hidden = !self.overlayVisible;
@@ -265,10 +248,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 [self.carWorkspace.view layoutIfNeeded];
             }
         } else if (self.offscreenHeadUnitWindow && self.carWorkspace.view.superview == self.offscreenHeadUnitWindow) {
-            CGFloat menuW = [self rightMenuBarWidth];
             CGRect targetFrame = cinemaFull
                 ? CGRectMake(0.0, 0.0, self.currentFullScreenSize.width, self.currentFullScreenSize.height)
-                : CGRectMake(0.0, 0.0, MAX(140.0, self.currentContentFrame.size.width - menuW), self.currentContentFrame.size.height);
+                : CGRectMake(0.0, 0.0, self.currentContentFrame.size.width, self.currentContentFrame.size.height);
             self.offscreenHeadUnitWindow.frame = CGRectMake(-3000.0, -3000.0, targetFrame.size.width, targetFrame.size.height);
             self.carWorkspace.view.layer.cornerRadius = 0.0;
             if (!CGRectEqualToRect(self.carWorkspace.view.frame, targetFrame)) {
@@ -276,19 +258,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 [self.carWorkspace.view setNeedsLayout];
                 [self.carWorkspace.view layoutIfNeeded];
             }
-        }
-    }
-    if (self.carRightMenuBar) {
-        self.carRightMenuBar.hidden = !menuVis;
-        CGRect mf = [self rightMenuBarFrame];
-        if (!CGRectEqualToRect(self.carRightMenuBar.frame, mf)) {
-            self.carRightMenuBar.frame = mf;
-        }
-        [self.carRightMenuBar updateWithOverlayVisible:self.overlayVisible
-                                         workspaceMode:(self.carWorkspace ? (NSInteger)self.carWorkspace.mode : 0)
-                                      fullscreenActive:cinemaFull];
-        if (menuVis && self.carRootWindow) {
-            [self.carRootWindow bringSubviewToFront:self.carRightMenuBar];
         }
     }
     if (self.carWazeBubble) {
@@ -299,7 +268,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
     }
     if (self.carRootWindow) {
-        self.carRootWindow.hidden = !(self.overlayVisible || bubbleVis || menuVis);
+        self.carRootWindow.hidden = !(self.overlayVisible || bubbleVis);
     }
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
         [[CAIPCBridge shared] setGPSFallbackActive:(self.isConnectedToExternalCarPlay && bubbleVis)];
@@ -578,25 +547,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             [self.carWorkspace.view setNeedsLayout];
             [self.carWorkspace.view layoutIfNeeded];
 
-            // Mount permanent Right-Hand Quick Menu Bar (1 Màn / 2 Màn / Full / App / Xe)
-            CARightMenuView *rightMenu = [[CARightMenuView alloc] initWithFrame:[self rightMenuBarFrame]];
-            __weak typeof(self) weakSelf = self;
-            rightMenu.onSelectSingleScreen = ^{ [weakSelf handleRightMenuSelectSingle]; };
-            rightMenu.onSelectSplitScreen  = ^{ [weakSelf handleRightMenuSelectSplit]; };
-            rightMenu.onSwapSplitPanes     = ^{ [weakSelf.carWorkspace swapSplitPanes]; };
-            rightMenu.onSelectFullScreen   = ^{ [weakSelf handleRightMenuSelectFull]; };
-            rightMenu.onOpenAppPicker      = ^{ [weakSelf handleRightMenuOpenAppPicker]; };
-            rightMenu.onGoCarHome          = ^{ [weakSelf handleRightMenuGoCarHome]; };
-            [rootWin addSubview:rightMenu];
-            self.carRightMenuBar = rightMenu;
-
             CAWazeBubbleView *bubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
             bubble.dockOnRightEdge = dockRight;
             bubble.hostTightWindow = nil;
             bubble.externalScreenSize = fullSize;
-            bubble.externalVisibleRect = CGRectMake(visRect.origin.x, visRect.origin.y,
-                                                    MAX(140.0, visRect.size.width - [self rightMenuBarWidth]),
-                                                    visRect.size.height);
+            bubble.externalVisibleRect = visRect;
+            __weak typeof(self) weakSelf = self;
             bubble.onSingleTap = ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (!strongSelf || !strongSelf.carWorkspace) return;
@@ -619,14 +575,13 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 [self markCarPlaySessionGuardActive:NO];
             });
 
-            CALogInfo(@"CARPLAY", @"Mounted UIRootSceneWindow onto CarPlay CADisplay [%@]: cadPx=%@ winBounds=%@ visibleFull=%@ content=%@ wsFrame=%@ rightMenu=%@ dockRight=%d key=%@",
+            CALogInfo(@"CARPLAY", @"Mounted UIRootSceneWindow onto CarPlay CADisplay [%@]: cadPx=%@ winBounds=%@ visibleFull=%@ content=%@ wsFrame=%@ dockRight=%d key=%@",
                       wireless ? @"WIRELESS AirPlay2" : @"USB WIRED",
                       NSStringFromCGRect(carCAD.bounds),
                       NSStringFromCGRect(rootWin.bounds),
                       NSStringFromCGSize(fullSize),
                       NSStringFromCGRect(contentFrame),
                       NSStringFromCGRect(self.carWorkspace.view.frame),
-                      NSStringFromCGRect(rightMenu.frame),
                       dockRight,
                       resolvedKey);
         } else {
@@ -651,9 +606,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             if (self.carWazeBubble) {
                 self.carWazeBubble.dockOnRightEdge = dockRight;
                 self.carWazeBubble.externalScreenSize = fullSize;
-                self.carWazeBubble.externalVisibleRect = CGRectMake(visRect.origin.x, visRect.origin.y,
-                                                                    MAX(140.0, visRect.size.width - [self rightMenuBarWidth]),
-                                                                    visRect.size.height);
+                self.carWazeBubble.externalVisibleRect = visRect;
                 [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
             }
             [self syncCarRootWindowVisibility];
@@ -987,65 +940,21 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self syncCarRootWindowVisibility];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
-    CALogInfo(@"CARPLAY", @"Hid CarAir workspace view to reveal native CarPlay.app Home (Right Menu & Speed Bubble remain live).");
+    CALogInfo(@"CARPLAY", @"Hid CarAir workspace view to reveal native CarPlay.app Home (Speed Bubble remains live).");
 }
 
-#pragma mark - Right-Hand CarPlay Quick Menu Actions (1 Màn / 2 Màn / Full / App / Xe)
+#pragma mark - Left CarPlay Dock Full-Screen & Client Fullscreen Request Actions
 
-- (void)handleRightMenuSelectSingle {
-    if (!self.carWorkspace) return;
-    self.overlayVisible = YES;
-    [self.carWorkspace dismissInlinePicker];
-    NSString *targetBid = nil;
-    if (self.carWorkspace.mode == CAWorkspaceModeSingleApp && self.carWorkspace.activeSingleBundleID.length) {
-        targetBid = self.carWorkspace.activeSingleBundleID;
-    } else if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
-        targetBid = ![CAPrefs isNavigationBundleID:self.carWorkspace.leftBundleID]
-            ? self.carWorkspace.leftBundleID
-            : (![CAPrefs isNavigationBundleID:self.carWorkspace.rightBundleID]
-               ? self.carWorkspace.rightBundleID
-               : self.carWorkspace.leftBundleID);
-    }
-    if (!targetBid.length) {
-        targetBid = [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube";
-    }
-    if (self.carWorkspace.isCinemaFullscreenActive) {
-        [self.carWorkspace setCinemaFullscreenActive:NO animated:NO];
-    }
-    [self syncCarRootWindowVisibility];
-    [self.carWorkspace openSingleApp:targetBid];
-    if (self.carWorkspace.isCinemaFullscreenActive) {
-        [self.carWorkspace setCinemaFullscreenActive:NO animated:NO];
-    }
-    [self syncCarRootWindowVisibility];
-    [self snapshotActiveSessionForWirelessResume];
-    [self broadcastStateToCarPlayApp];
-}
-
-- (void)handleRightMenuSelectSplit {
-    if (!self.carWorkspace) return;
-    BOOL wasHidden = !self.overlayVisible;
-    self.overlayVisible = YES;
-    [self.carWorkspace dismissInlinePicker];
-    [self syncCarRootWindowVisibility];
-    if (self.carWorkspace.mode != CAWorkspaceModeSplitScreen || wasHidden) {
-        NSString *leftBid = nil;
-        if (self.carWorkspace.mode == CAWorkspaceModeSingleApp &&
-            self.carWorkspace.activeSingleBundleID.length &&
-            ![CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID]) {
-            leftBid = self.carWorkspace.activeSingleBundleID;
-        } else {
-            leftBid = self.carWorkspace.leftBundleID.length ? self.carWorkspace.leftBundleID : [CAPrefs shared].leftBundleID;
-        }
-        NSString *rightBid = [self.carWorkspace preferredMapBundleID];
-        [self.carWorkspace openSplitScreenWithLeft:leftBid right:rightBid];
-    }
-    [self syncCarRootWindowVisibility];
-    [self snapshotActiveSessionForWirelessResume];
-    [self broadcastStateToCarPlayApp];
-}
-
-- (void)handleRightMenuSelectFull {
+- (void)handleCarPlayEnterFullWithContentFrame:(CGRect)contentFrame
+                                fullScreenSize:(CGSize)fullSize
+                                     dockRight:(BOOL)dockRight
+                                      wireless:(BOOL)wireless
+                                      screenID:(NSString *)screenID {
+    [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
+                                      fullScreenSize:fullSize
+                                           dockRight:dockRight
+                                            wireless:wireless
+                                            screenID:screenID];
     if (!self.carWorkspace) return;
     self.overlayVisible = YES;
     [self.carWorkspace dismissInlinePicker];
@@ -1063,26 +972,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self syncCarRootWindowVisibility];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
-}
-
-- (void)handleRightMenuOpenAppPicker {
-    if (!self.carWorkspace) return;
-    if (!self.overlayVisible) {
-        self.overlayVisible = YES;
-        [self syncCarRootWindowVisibility];
-        if (self.carWorkspace.mode == CAWorkspaceModeHomeGrid) {
-            [self.carWorkspace openSingleApp:([CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube")];
-        }
-    }
-    [self.carWorkspace presentInlineAppPickerMenu];
-    [self syncCarRootWindowVisibility];
-    [self broadcastStateToCarPlayApp];
-}
-
-- (void)handleRightMenuGoCarHome {
-    if (self.overlayVisible) {
-        [self handleCarPlayHomeOrHide];
-    }
 }
 
 - (void)handleClientRequestedFullscreen:(BOOL)fullscreen forBundleID:(NSString *)bundleID {
@@ -1189,10 +1078,6 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)teardownCarDisplayWindowsOnly {
-    if (self.carRightMenuBar) {
-        [self.carRightMenuBar removeFromSuperview];
-        self.carRightMenuBar = nil;
-    }
     if (self.carWazeBubble) {
         self.carWazeBubble.hostTightWindow = nil;
         [self.carWazeBubble removeFromSuperview];

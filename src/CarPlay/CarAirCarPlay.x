@@ -13,6 +13,7 @@
 #import "CAPrivateHeaders.h"
 
 static const NSInteger kCACarPlayDockSplitBtnTag = 0xCA517;
+static const NSInteger kCACarPlayDockFullBtnTag  = 0xCA518;
 
 static int gCPListenFD = -1;
 static dispatch_queue_t gCPUDPQueue = nil;
@@ -38,8 +39,12 @@ static void CASetSocketNonBlockingSafe(int fd) {
 
 static BOOL gSBOverlayVisible = NO;
 static BOOL gSBSplitActive = NO;
+static NSInteger gSBMode = 0;
+static BOOL gSBFullActive = NO;
 static __weak DBDashboard *gCurrentDashboard = nil;
+static __weak DBRootStatusBarViewController *gActiveStatusBarVC = nil;
 static __weak UIButton *gActiveDockSplitButton = nil;
+static __weak UIButton *gActiveDockFullButton = nil;
 static __weak id gActiveAppLibrary = nil;
 
 #pragma mark - Localhost UDP Bridge (com.apple.CarPlayApp:49723 <-> com.apple.springboard:49721)
@@ -64,13 +69,22 @@ static void CASendToSpringBoard(NSString *packet) {
     sendto(sSendFD, d.bytes, d.length, MSG_DONTWAIT, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
 }
 
+static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewController *statusBarVC);
+
 static void CAUpdateDockSplitButtonHighlight(void) {
     UIButton *btn = gActiveDockSplitButton;
-    if (!btn) return;
-    BOOL hi = gSBOverlayVisible && gSBSplitActive;
-    btn.backgroundColor = hi
-        ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
-        : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
+    if (btn) {
+        BOOL hi = gSBOverlayVisible && gSBSplitActive;
+        btn.backgroundColor = hi
+            ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
+            : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
+    }
+    if (gActiveStatusBarVC) {
+        if (gActiveStatusBarVC.isViewLoaded && gActiveStatusBarVC.view) {
+            [gActiveStatusBarVC.view setNeedsLayout];
+        }
+        CAInjectAndLayoutSplitButtonInStatusBarVC(gActiveStatusBarVC);
+    }
 }
 
 #pragma mark - Dashboard Geometry & Screen Identifier Extraction
@@ -486,6 +500,16 @@ static void CARequestQuickPickerFromCarPlay(DBDashboard *dash, NSString *source)
     });
 }
 
+static void CARequestFullScreenFromCarPlay(DBDashboard *dash, NSString *source) {
+    if (![CAPrefs shared].enabled) return;
+    DBDashboard *d = dash ?: CAResolveActiveDashboard();
+    NSString *metrics = CABuildDashboardMetricsPayload(d);
+    CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_MODE_FULL (via %@) | %@", source, metrics);
+    CADeactivateNativeCarPlaySceneIfNeeded(d, ^{
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_MODE_FULL|%@", metrics]);
+    });
+}
+
 #pragma mark - CarPlay Application Library Reconciliation (Dynamically Injects Non-CarPlay iPhone Apps!)
 
 static CRCarPlayAppDeclaration *CABuildSyntheticDeclaration(NSString *bundleID, NSString *path) {
@@ -575,6 +599,7 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 @interface CACarPlayDockTarget : NSObject
 + (instancetype)shared;
 - (void)handleDockSplitButtonTapped;
+- (void)handleDockFullButtonTapped;
 - (void)handleDockSplitButtonLongPressed:(UILongPressGestureRecognizer *)gr;
 - (void)handleHomeIconLongPressed:(UILongPressGestureRecognizer *)gr;
 @end
@@ -588,6 +613,9 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 }
 - (void)handleDockSplitButtonTapped {
     CARequestToggleSplitFromCarPlay(gCurrentDashboard, @"CarPlayDockButton");
+}
+- (void)handleDockFullButtonTapped {
+    CARequestFullScreenFromCarPlay(gCurrentDashboard, @"CarPlayDockFullButton");
 }
 - (void)handleDockSplitButtonLongPressed:(UILongPressGestureRecognizer *)gr {
     if (gr.state == UIGestureRecognizerStateBegan) {
@@ -607,6 +635,7 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 
 static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewController *statusBarVC) {
     if (!statusBarVC || !statusBarVC.isViewLoaded || !statusBarVC.view || ![CAPrefs shared].enabled) return;
+    gActiveStatusBarVC = statusBarVC;
 
     UIButton *btn = (UIButton *)[statusBarVC.view viewWithTag:kCACarPlayDockSplitBtnTag];
     if (!btn) {
@@ -628,11 +657,36 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
         lp.minimumPressDuration = 0.80;
         [btn addGestureRecognizer:lp];
         [statusBarVC.view addSubview:btn];
-        CALogInfo(@"CARPLAY", @"Injected Split-Screen ◫ button (tap=split, hold=Waze/GMaps picker) into DBRootStatusBarViewController (%@)",
+        CALogInfo(@"CARPLAY", @"Injected Left Dock ◫ button (+ compact ⛶ Full in 1-Screen) into DBRootStatusBarViewController (%@)",
                   NSStringFromCGRect(statusBarVC.view.bounds));
     }
     gActiveDockSplitButton = btn;
-    CAUpdateDockSplitButtonHighlight();
+    BOOL hi = gSBOverlayVisible && gSBSplitActive;
+    btn.backgroundColor = hi
+        ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
+        : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
+
+    UIButton *fullBtn = (UIButton *)[statusBarVC.view viewWithTag:kCACarPlayDockFullBtnTag];
+    if (!fullBtn) {
+        fullBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        fullBtn.tag = kCACarPlayDockFullBtnTag;
+        fullBtn.exclusiveTouch = YES;
+        [fullBtn setTitle:@"⛶" forState:UIControlStateNormal];
+        [fullBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        fullBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
+        fullBtn.backgroundColor = [UIColor colorWithRed:0.80 green:0.16 blue:0.22 alpha:0.92];
+        fullBtn.layer.cornerRadius = 8.0;
+        fullBtn.layer.borderWidth = 1.0;
+        fullBtn.layer.borderColor = [UIColor colorWithRed:1.0 green:0.52 blue:0.54 alpha:0.75].CGColor;
+        [fullBtn addTarget:[CACarPlayDockTarget shared]
+                    action:@selector(handleDockFullButtonTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+        [statusBarVC.view addSubview:fullBtn];
+    }
+    gActiveDockFullButton = fullBtn;
+
+    BOOL showFullBtn = gSBOverlayVisible && (gSBMode == 1) && !gSBFullActive;
+    fullBtn.hidden = !showFullBtn;
 
     CGRect sbBounds = statusBarVC.view.bounds;
     if (sbBounds.size.width < 20 || sbBounds.size.height < 20) return;
@@ -642,14 +696,45 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
     if (isVertical) {
         CGFloat side = MIN(sbBounds.size.width - 10.0, 38.0);
         CGFloat x = floor((sbBounds.size.width - side) * 0.5);
-        CGFloat y = sbBounds.size.height - side - 52.0;
+        CGFloat homeTopY = sbBounds.size.height - 46.0;
         if (homeBtn && homeBtn.superview) {
             CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
             if (hf.origin.y > side + 10.0) {
-                y = hf.origin.y - side - 6.0;
+                homeTopY = hf.origin.y;
             }
         }
-        btn.frame = CGRectMake(x, y, side, side);
+        if (showFullBtn) {
+            CGFloat splitH = (sbBounds.size.height < 360.0) ? 28.0 : 33.0;
+            CGFloat fullH  = (sbBounds.size.height < 360.0) ? 26.0 : 31.0;
+            CGFloat splitY = homeTopY - splitH - 5.0;
+            CGFloat fullY  = splitY - fullH - 3.0;
+            btn.frame = CGRectMake(x, splitY, side, splitH);
+            fullBtn.frame = CGRectMake(x, fullY, side, fullH);
+
+            // Ensure CarPlay's 3 recent dock icons never touch fullBtn on compact 322pt VF8 bar
+            SEL dockVCSel = NSSelectorFromString(@"appDockViewController");
+            if ([statusBarVC respondsToSelector:dockVCSel]) {
+                UIViewController *dockVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, dockVCSel);
+                UIView *dockView = ([dockVC isKindOfClass:[UIViewController class]] && dockVC.isViewLoaded) ? dockVC.view : nil;
+                if (dockView && dockView.superview == statusBarVC.view) {
+                    CGFloat topFloor = 56.0;
+                    SEL sbVCSel = NSSelectorFromString(@"statusBarViewController");
+                    if ([statusBarVC respondsToSelector:sbVCSel]) {
+                        UIViewController *topVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, sbVCSel);
+                        if ([topVC isKindOfClass:[UIViewController class]] && topVC.isViewLoaded && topVC.view) {
+                            topFloor = MAX(48.0, CGRectGetMaxY(topVC.view.frame) + 4.0);
+                        }
+                    }
+                    CGRect df = dockView.frame;
+                    if (CGRectGetMaxY(df) > fullY - 3.0) {
+                        df.origin.y = MAX(topFloor, fullY - 3.0 - df.size.height);
+                        dockView.frame = df;
+                    }
+                }
+            }
+        } else {
+            btn.frame = CGRectMake(x, homeTopY - side - 6.0, side, side);
+        }
     } else {
         CGFloat side = MIN(sbBounds.size.height - 8.0, 36.0);
         CGFloat y = floor((sbBounds.size.height - side) * 0.5);
@@ -661,8 +746,14 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
             }
         }
         btn.frame = CGRectMake(x, y, side, side);
+        if (showFullBtn) {
+            fullBtn.frame = CGRectMake(MAX(4.0, x - side - 4.0), y, side, side);
+        }
     }
     [statusBarVC.view bringSubviewToFront:btn];
+    if (showFullBtn) {
+        [statusBarVC.view bringSubviewToFront:fullBtn];
+    }
 }
 
 #pragma mark - UDP Command Listener (SpringBoard State Sync & PC USB Head-Unit Bridge)
@@ -703,13 +794,19 @@ static void CAStartCarPlayAppUDPListener(void) {
                 if ([msg hasPrefix:@"SB_STATE|"]) {
                     BOOL vis = gSBOverlayVisible;
                     BOOL spl = gSBSplitActive;
+                    NSInteger modeVal = gSBMode;
+                    BOOL fullVal = gSBFullActive;
                     for (NSString *p in [[msg substringFromIndex:9] componentsSeparatedByString:@"|"]) {
                         if ([p hasPrefix:@"visible="]) vis = [[p substringFromIndex:8] boolValue];
                         else if ([p hasPrefix:@"split="]) spl = [[p substringFromIndex:6] boolValue];
+                        else if ([p hasPrefix:@"mode="]) modeVal = [[p substringFromIndex:5] integerValue];
+                        else if ([p hasPrefix:@"full="]) fullVal = [[p substringFromIndex:5] boolValue];
                     }
                     dispatch_async(dispatch_get_main_queue(), ^{
                         gSBOverlayVisible = vis;
                         gSBSplitActive = spl;
+                        gSBMode = modeVal;
+                        gSBFullActive = fullVal;
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
@@ -749,6 +846,9 @@ static void CAStartCarPlayAppUDPListener(void) {
                     } else if ([sub isEqualToString:@"TAP_SPLIT"]) {
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_SPLIT_TOGGLE");
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_TOGGLE|%@", simMetrics]);
+                    } else if ([sub isEqualToString:@"TAP_FULL"]) {
+                        CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_MODE_FULL");
+                        CASendToSpringBoard([NSString stringWithFormat:@"CP_MODE_FULL|%@", simMetrics]);
                     } else if ([sub isEqualToString:@"TAP_PICKER"]) {
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT -> CarPlay.app -> SpringBoard] CP_SPLIT_PICKER");
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_SPLIT_PICKER|%@", simMetrics]);
@@ -1300,7 +1400,7 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.3.1 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.3.2 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

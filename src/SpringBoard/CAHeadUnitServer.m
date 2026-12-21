@@ -1,7 +1,6 @@
 #import "CAHeadUnitServer.h"
 #import "CACarPlayManager.h"
 #import "CACinemaControlBarView.h"
-#import "CARightMenuView.h"
 #import "CAAppLauncher.h"
 #import "CAIPCBridge.h"
 #import "CAWazeBubbleView.h"
@@ -27,7 +26,6 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
 @property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, strong) CAWazeBubbleView *renderBubble;
-@property (nonatomic, strong) CARightMenuView *renderRightMenu;
 @property (nonatomic, assign) int lastKnownCarPlayAppPID;
 @property (nonatomic, assign) NSTimeInterval lastCarPlayLaunchAttemptAt;
 @property (nonatomic, copy) NSArray<NSDictionary *> *cachedHomeHitBoxes;
@@ -168,6 +166,12 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
                                                                       dockRight:NO
                                                                        wireless:YES
                                                                        screenID:@"HEADUNIT_USB_SIM"];
+        } else if ([simSubcommand hasPrefix:@"TAP_FULL"]) {
+            [[CACarPlayManager shared] handleCarPlayEnterFullWithContentFrame:cf
+                                                               fullScreenSize:fs
+                                                                    dockRight:NO
+                                                                     wireless:YES
+                                                                     screenID:@"HEADUNIT_USB_SIM"];
         } else if ([simSubcommand hasPrefix:@"TAP_PICKER"]) {
             [[CACarPlayManager shared] handleCarPlayPresentQuickPickerWithContentFrame:cf
                                                                         fullScreenSize:fs
@@ -288,11 +292,10 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
     CASplitWorkspaceViewController *ws = cpm.carWorkspace;
     BOOL overlayVis = cpm.isOverlayVisible && (ws != nil);
     BOOL cinemaFull = overlayVis && (ws.mode == CAWorkspaceModeSingleApp) && ws.isCinemaFullscreenActive;
-    CGFloat rightMenuW = [cpm rightMenuBarWidth];
     CGFloat wsOriginX = cinemaFull ? 0.0 : dockW;
-    CGFloat wsWidth = cinemaFull ? W : (W - dockW - rightMenuW);
+    CGFloat wsWidth = cinemaFull ? W : (W - dockW);
 
-    // Keep workspace layout geometry in sync with Full-Screen (960x540) vs normal between Left Dock & Right Menu
+    // Keep workspace layout geometry in sync with Full-Screen (960x540) vs normal Left-Dock layout (904x540)
     if (overlayVis && ws.isViewLoaded) {
         CGRect desiredWsFrame = CGRectMake(0, 0, wsWidth, H);
         if (!CGRectEqualToRect(ws.view.frame, desiredWsFrame)) {
@@ -301,34 +304,6 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
             [ws.view layoutIfNeeded];
         }
     }
-
-    if (!self.renderRightMenu) {
-        void (^ensureAttached)(void) = ^{
-            if (![CACarPlayManager shared].carWorkspace) {
-                CGRect cf = CGRectMake(kCAHeadUnitDockW, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
-                CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
-                [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf
-                                                                fullScreenSize:fs
-                                                                     dockRight:NO
-                                                                      wireless:YES
-                                                                      screenID:@"HEADUNIT_USB_SIM"];
-            }
-        };
-        CARightMenuView *rm = [[CARightMenuView alloc] initWithFrame:CGRectMake(0, 0, rightMenuW, H)];
-        rm.onSelectSingleScreen = ^{ ensureAttached(); [[CACarPlayManager shared] handleRightMenuSelectSingle]; };
-        rm.onSelectSplitScreen  = ^{ ensureAttached(); [[CACarPlayManager shared] handleRightMenuSelectSplit]; };
-        rm.onSwapSplitPanes     = ^{ ensureAttached(); [[CACarPlayManager shared].carWorkspace swapSplitPanes]; };
-        rm.onSelectFullScreen   = ^{ ensureAttached(); [[CACarPlayManager shared] handleRightMenuSelectFull]; };
-        rm.onOpenAppPicker      = ^{ ensureAttached(); [[CACarPlayManager shared] handleRightMenuOpenAppPicker]; };
-        rm.onGoCarHome          = ^{ [[CACarPlayManager shared] handleRightMenuGoCarHome]; };
-        self.renderRightMenu = rm;
-    }
-    self.renderRightMenu.frame = CGRectMake(0, 0, rightMenuW, H);
-    [self.renderRightMenu updateWithOverlayVisible:overlayVis
-                                     workspaceMode:(ws ? (NSInteger)ws.mode : 0)
-                                  fullscreenActive:cinemaFull];
-    [self.renderRightMenu setNeedsLayout];
-    [self.renderRightMenu layoutIfNeeded];
 
     BOOL bubbleShouldShow = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:overlayVis
                                                                   workspaceMode:(ws ? (NSInteger)ws.mode : 0)
@@ -526,6 +501,24 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
                 [hitBoxes addObject:@{ @"type" : @"icon", @"bid" : bid, @"rect" : [NSValue valueWithCGRect:ir] }];
             }
 
+            // Compact ⛶ Full button right above Green ◫ button ONLY when in 1-Screen normal mode!
+            BOOL showLeftFullBtn = overlayVis && (ws.mode == CAWorkspaceModeSingleApp) && !cinemaFull;
+            if (showLeftFullBtn) {
+                CGRect dockFullR = CGRectMake((dockW - 40.0) * 0.5, H - 138.0, 40.0, 34.0);
+                UIBezierPath *dfp = [UIBezierPath bezierPathWithRoundedRect:dockFullR cornerRadius:9.0];
+                [[UIColor colorWithRed:0.82 green:0.16 blue:0.22 alpha:0.94] setFill];
+                [dfp fill];
+                [[UIColor colorWithRed:1.0 green:0.52 blue:0.54 alpha:0.75] setStroke];
+                dfp.lineWidth = 1.0;
+                [dfp stroke];
+                [@"⛶" drawInRect:CGRectOffset(dockFullR, 0, 6) withAttributes:@{
+                    NSFontAttributeName : [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold],
+                    NSForegroundColorAttributeName : [UIColor whiteColor],
+                    NSParagraphStyleAttributeName : dps
+                }];
+                [hitBoxes addObject:@{ @"type" : @"full", @"rect" : [NSValue valueWithCGRect:dockFullR] }];
+            }
+
             CGRect dockSplitR = CGRectMake((dockW - 40.0) * 0.5, H - 98.0, 40.0, 38.0);
             BOOL splitOn = overlayVis && (ws.mode == CAWorkspaceModeSplitScreen);
             UIBezierPath *dsp = [UIBezierPath bezierPathWithRoundedRect:dockSplitR cornerRadius:10.0];
@@ -549,14 +542,6 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
                 NSParagraphStyleAttributeName : dps
             }];
             [hitBoxes addObject:@{ @"type" : @"home", @"rect" : [NSValue valueWithCGRect:dockHomeR] }];
-
-            // 2. Right-Hand CarAir Quick Menu Bar (1 Màn / 2 Màn / Full / App / Xe)
-            CGRect rightMenuRect = CGRectMake(W - rightMenuW, 0, rightMenuW, H);
-            CGContextSaveGState(ctx);
-            CGContextTranslateCTM(ctx, rightMenuRect.origin.x, 0.0);
-            [self.renderRightMenu.layer renderInContext:ctx];
-            CGContextRestoreGState(ctx);
-            [hitBoxes addObject:@{ @"type" : @"right_menu", @"rect" : [NSValue valueWithCGRect:rightMenuRect] }];
         }
 
         // Floating Speed / Limit / Turn Bubble
@@ -655,20 +640,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
         CGRect r = [b[@"rect"] CGRectValue];
         if (CGRectContainsPoint(r, pt)) {
             NSString *type = b[@"type"];
-            if ([type isEqualToString:@"right_menu"]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (!self.renderRightMenu) return;
-                    CGPoint local = CGPointMake(pt.x - r.origin.x, pt.y - r.origin.y);
-                    UIView *hit = [self.renderRightMenu hitTest:local withEvent:nil];
-                    while (hit && ![hit isKindOfClass:[UIControl class]] && hit != self.renderRightMenu) {
-                        hit = hit.superview;
-                    }
-                    if ([hit isKindOfClass:[UIControl class]]) {
-                        [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
-                    }
-                });
-                return;
-            } else if ([type isEqualToString:@"ws_overlay"]) {
+            if ([type isEqualToString:@"ws_overlay"]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     CASplitWorkspaceViewController *ws = [CACarPlayManager shared].carWorkspace;
                     if (!ws || !ws.view) return;
@@ -715,6 +687,9 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                 } else {
                     [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 }
+                return;
+            } else if ([type isEqualToString:@"full"]) {
+                [self sendCommandViaCarPlayApp:[@"TAP_FULL|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 return;
             } else if ([type isEqualToString:@"split"]) {
                 [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
@@ -813,23 +788,10 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
         } else if ([act isEqualToString:@"open"] && params[@"bid"].length) {
             [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|%@", params[@"bid"], kCAHeadUnitMetricsStr]];
         } else if ([act isEqualToString:@"single"]) {
-            CGRect cf = CGRectMake(kCAHeadUnitDockW, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
-            CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (![CACarPlayManager shared].carWorkspace) {
-                    [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf fullScreenSize:fs dockRight:NO wireless:YES screenID:@"HEADUNIT_USB_SIM"];
-                }
-                [[CACarPlayManager shared] handleRightMenuSelectSingle];
-            });
+            NSString *bid = params[@"bid"].length ? params[@"bid"] : ([CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube");
+            [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|%@", bid, kCAHeadUnitMetricsStr]];
         } else if ([act isEqualToString:@"full"]) {
-            CGRect cf = CGRectMake(kCAHeadUnitDockW, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
-            CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (![CACarPlayManager shared].carWorkspace) {
-                    [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf fullScreenSize:fs dockRight:NO wireless:YES screenID:@"HEADUNIT_USB_SIM"];
-                }
-                [[CACarPlayManager shared] handleRightMenuSelectFull];
-            });
+            [self sendCommandViaCarPlayApp:[@"TAP_FULL|" stringByAppendingString:kCAHeadUnitMetricsStr]];
         } else if ([act isEqualToString:@"back"]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 CASplitWorkspaceViewController *ws = [CACarPlayManager shared].carWorkspace;
@@ -965,7 +927,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             bubVis = NO;
         }
         statusDict = @{
-            @"version" : @"2.3.1",
+            @"version" : @"2.3.2",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),
@@ -974,7 +936,8 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             @"mode" : @(ws ? (NSInteger)ws.mode : 0),
             @"singleApp" : ws.activeSingleBundleID ?: @"",
             @"cinemaActive" : @(cinemaFull),
-            @"rightMenuVisible" : @(!cinemaFull),
+            @"leftFullBtnVisible" : @(cpm.isOverlayVisible && ws != nil && ws.mode == CAWorkspaceModeSingleApp && !cinemaFull),
+            @"rightMenuVisible" : @NO,
             @"cinemaZoom" : @(ws ? ws.cinemaZoomMode : [CAPrefs shared].defaultCinemaZoomMode),
             @"cinemaBarExpanded" : @((ws && ws.cinemaControlBar) ? ws.cinemaControlBar.isHudExpanded : NO),
             @"preferredCinemaApp" : [CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube",

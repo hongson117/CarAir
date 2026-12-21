@@ -563,6 +563,18 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                                       dockRight:dr
                                                                        wireless:wl
                                                                        screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_MODE_FULL"]) {
+            CGRect cf = [CACarPlayManager shared].currentContentFrame;
+            CGSize fs = [CACarPlayManager shared].currentFullScreenSize;
+            BOOL dr = [CACarPlayManager shared].isDockOnRight;
+            BOOL wl = [CACarPlayManager shared].isWirelessSession;
+            NSString *sid = @"";
+            CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid);
+            [[CACarPlayManager shared] handleCarPlayEnterFullWithContentFrame:cf
+                                                               fullScreenSize:fs
+                                                                    dockRight:dr
+                                                                     wireless:wl
+                                                                     screenID:sid];
         } else if ([cmd isEqualToString:@"CP_SPLIT_PICKER"]) {
             CGRect cf = [CACarPlayManager shared].currentContentFrame;
             CGSize fs = [CACarPlayManager shared].currentFullScreenSize;

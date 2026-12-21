@@ -3,12 +3,9 @@
 #import "CAPrivateHeaders.h"
 #import "CASplitWorkspaceViewController.h"
 
-@class CARightMenuView;
-
 @interface CACarPlayManager : NSObject <CASplitWorkspaceDelegate>
 
 @property (nonatomic, strong, readonly) CASplitWorkspaceViewController *carWorkspace;
-@property (nonatomic, strong, readonly) CARightMenuView *carRightMenuBar;
 @property (nonatomic, assign, readonly, getter=isOverlayVisible) BOOL overlayVisible;
 @property (nonatomic, assign, readonly) BOOL isConnectedToExternalCarPlay;
 @property (nonatomic, assign, readonly) BOOL isWirelessSession;
@@ -19,12 +16,6 @@
 + (instancetype)shared;
 - (void)start;
 - (BOOL)hasActiveCarPlayOrHeadUnitSession;
-- (CGFloat)rightMenuBarWidth;
-- (void)handleRightMenuSelectSingle;
-- (void)handleRightMenuSelectSplit;
-- (void)handleRightMenuSelectFull;
-- (void)handleRightMenuOpenAppPicker;
-- (void)handleRightMenuGoCarHome;
 - (void)handleClientRequestedFullscreen:(BOOL)fullscreen forBundleID:(NSString *)bundleID;
 
 // Cross-process IPC handlers invoked from com.apple.CarPlayApp via UDP 127.0.0.1:49721
@@ -50,6 +41,11 @@
                                        dockRight:(BOOL)dockRight
                                         wireless:(BOOL)wireless
                                         screenID:(NSString *)screenID;
+- (void)handleCarPlayEnterFullWithContentFrame:(CGRect)contentFrame
+                                fullScreenSize:(CGSize)fullSize
+                                     dockRight:(BOOL)dockRight
+                                      wireless:(BOOL)wireless
+                                      screenID:(NSString *)screenID;
 - (void)handleCarPlayPresentQuickPickerWithContentFrame:(CGRect)contentFrame
                                          fullScreenSize:(CGSize)fullSize
                                               dockRight:(BOOL)dockRight
