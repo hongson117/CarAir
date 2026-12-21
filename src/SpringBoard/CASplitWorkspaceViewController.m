@@ -57,8 +57,22 @@
     return @"com.apple.Maps";
 }
 
+- (void)closeOtherRunningNavigationAppsExcept:(NSString *)activeMapBid {
+    if (!activeMapBid.length || [CAPrefs shared].wazeKeepAliveBackground) return;
+    NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps"];
+    for (NSString *otherMap in knownMaps) {
+        if (![otherMap isEqualToString:activeMapBid] &&
+            ![self isBundleIDCurrentlyVisible:otherMap] &&
+            [[CAAppLauncher shared] isProcessRunningForBundleID:otherMap]) {
+            CALogInfo(@"SPLIT", @"Closing previous background navigation app %@ because user switched to %@", otherMap, activeMapBid);
+            [[CAAppLauncher shared] closeAppCompletely:otherMap];
+        }
+    }
+}
+
 - (void)selectAndApplyPreferredMapBundleID:(NSString *)mapBundleID {
     if (!mapBundleID.length || ![[CAAppLauncher shared] isAppInstalled:mapBundleID]) return;
+    [self dismissInlinePicker];
     NSString *prevLeft = self.leftBundleID;
     NSString *prevRight = self.rightBundleID;
     NSString *prevSingle = self.activeSingleBundleID;
@@ -84,15 +98,20 @@
         self.rightBundleID = mapBundleID;
     }
 
-    // Immediately suspend any previous map app (e.g. Waze when switching to Google Maps, or vice-versa)
-    // so two 3D map engines NEVER run concurrently in the background!
-    NSMutableSet<NSString *> *oldMaps = [NSMutableSet setWithObjects:@"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps", nil];
+    // Immediately close any previous map app (e.g. Waze when switching to Google Maps, or vice-versa)
+    // because navigation apps hold UIBackgroundModes=location and otherwise keep GPS/voice/CPU active!
+    [self closeOtherRunningNavigationAppsExcept:mapBundleID];
+    NSMutableSet<NSString *> *oldMaps = [NSMutableSet set];
     if (prevLeft.length && [CAPrefs isNavigationBundleID:prevLeft]) [oldMaps addObject:prevLeft];
     if (prevRight.length && [CAPrefs isNavigationBundleID:prevRight]) [oldMaps addObject:prevRight];
     if (prevSingle.length && [CAPrefs isNavigationBundleID:prevSingle]) [oldMaps addObject:prevSingle];
     for (NSString *otherMap in oldMaps) {
         if (![otherMap isEqualToString:mapBundleID] && ![self isBundleIDCurrentlyVisible:otherMap]) {
-            [[CAAppLauncher shared] suspendBackgroundedApp:otherMap];
+            if ([CAPrefs shared].wazeKeepAliveBackground) {
+                [[CAAppLauncher shared] suspendBackgroundedApp:otherMap];
+            } else {
+                [[CAAppLauncher shared] closeAppCompletely:otherMap];
+            }
         }
     }
 
@@ -551,6 +570,9 @@
     [self.leftPane loadAppWithBundleID:bundleID];
 
     if (![CAPrefs shared].wazeKeepAliveBackground) {
+        if ([CAPrefs isNavigationBundleID:bundleID]) {
+            [self closeOtherRunningNavigationAppsExcept:bundleID];
+        }
         if (prevRight.length && ![prevRight isEqualToString:bundleID]) {
             [[CAAppLauncher shared] suspendBackgroundedApp:prevRight];
         }
@@ -598,11 +620,16 @@
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:lBid];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.mode == CAWorkspaceModeSplitScreen) {
             [self.rightPane loadAppWithBundleID:rBid];
         }
     });
+    if ([CAPrefs isNavigationBundleID:rBid] && ![CAPrefs isNavigationBundleID:lBid]) {
+        [self closeOtherRunningNavigationAppsExcept:rBid];
+    } else if ([CAPrefs isNavigationBundleID:lBid] && ![CAPrefs isNavigationBundleID:rBid]) {
+        [self closeOtherRunningNavigationAppsExcept:lBid];
+    }
 
     CALogInfo(@"SPLIT", @"Opened Split-Screen: Left=%@ (%@) | Right=%@ (%@) (ratio=%.2f, wsBounds=%@)",
               lBid, NSStringFromCGRect(self.leftPane.frame),

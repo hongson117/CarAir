@@ -697,25 +697,6 @@
         }
     };
 
-    // First try canonical SpringBoard FBSystemService openApplication: so multi-scene apps (Waze v5.23.0)
-    // activate their single persisted scene session cleanly without duplicate -default scenes or process kills!
-    [self ensureDisplayPipelineReadyForColdLaunch];
-    FBSystemService *sys = [NSClassFromString(@"FBSystemService") sharedInstance];
-    if (sys && [sys respondsToSelector:@selector(openApplication:withOptions:originator:requestID:completion:)]) {
-        CALogInfo(@"SCENE", @"Requesting canonical FBSystemService openApplication for %@...", bundleID);
-        [sys openApplication:bundleID
-                 withOptions:@{@"__ActivateSuspended": @NO}
-                  originator:nil
-                   requestID:nil
-                  completion:^(NSError *openErr) {
-            if (openErr) {
-                CALogWarn(@"SCENE", @"FBSystemService openApplication(%@) returned %@ — using direct scene transaction.", bundleID, openErr);
-            }
-        }];
-        [self pollCanonicalOpenForBundleID:bundleID attempts:8 completion:finishAll];
-        return;
-    }
-
     [self startSceneTransactionForBundleID:bundleID completion:finishAll];
 }
 
