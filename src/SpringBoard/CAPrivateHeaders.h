@@ -334,6 +334,7 @@ struct SBIconImageInfo {
 @interface SBBacklightController : NSObject
 + (instancetype)sharedInstance;
 - (BOOL)screenIsOn;
+- (BOOL)screenIsDim;
 - (void)turnOnScreenFullyWithBacklightSource:(NSInteger)source;
 @end
 
