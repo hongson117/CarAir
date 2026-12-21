@@ -1293,7 +1293,9 @@ static void CAInstallWazeModCompatibleHooks(void) {
     }
 }
 
-%end, which sets UIScreen.isCaptured = YES and exposes
+%end
+
+// Wireless CarPlay encodes the display via AirPlay H.264, which sets UIScreen.isCaptured = YES and exposes
 // a secondary CarPlay UIScreen in +[UIScreen screens]. Mask both inside bridged phone-UI apps so video players
 // (YouTube, Safari, VidHub, SenPlayer, iSTB) and Waze Mod never switch into "External Display / CarPlay Active" lockout.
 %hook UIScreen
