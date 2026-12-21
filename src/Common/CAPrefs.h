@@ -37,16 +37,21 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, readonly) CGFloat contentScale;
 @property (nonatomic, copy, readonly) NSString *leftBundleID;
 @property (nonatomic, copy, readonly) NSString *rightBundleID;
+@property (nonatomic, copy, readonly) NSString *preferredCinemaBundleID;
+@property (nonatomic, readonly) BOOL autoCinemaFullscreenSingleApp;
+@property (nonatomic, readonly) NSInteger defaultCinemaZoomMode; // 0 = Fit 100%, 1 = Fill 115%, 2 = Ultra 128%, 3 = Portrait
 @property (nonatomic, copy, readonly) NSArray<NSString *> *bridgedBundleIDs;
 @property (nonatomic, readonly) BOOL prefsFileReadableOnDisk;
 
 + (instancetype)shared;
 + (NSString *)prefsPath;
 + (BOOL)isNavigationBundleID:(NSString *)bundleID;
++ (BOOL)isMediaOrCinemaCandidateBundleID:(NSString *)bundleID;
 - (void)reload;
 - (BOOL)isAppBridged:(NSString *)bundleID;
 - (void)setApp:(NSString *)bundleID bridged:(BOOL)bridged;
 - (void)selectPreferredMapBundleID:(NSString *)mapBundleID;
+- (void)selectPreferredCinemaBundleID:(NSString *)cinemaBundleID;
 - (void)saveLastActiveSplitLeft:(NSString *)leftBid right:(NSString *)rightBid;
 - (BOOL)shouldShowBubbleForOverlayVisible:(BOOL)overlayVisible
                             workspaceMode:(NSInteger)mode

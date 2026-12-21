@@ -147,7 +147,11 @@
     if (!self.deskWazeBubble) return;
     NSInteger mode = self.deskWorkspace ? (NSInteger)self.deskWorkspace.mode : 0;
     NSString *singleBid = self.deskWorkspace ? self.deskWorkspace.activeSingleBundleID : nil;
+    BOOL cinemaFull = (self.deskWorkspace && self.deskWorkspace.mode == CAWorkspaceModeSingleApp && self.deskWorkspace.isCinemaFullscreenActive);
     BOOL vis = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:YES workspaceMode:mode singleBundleID:singleBid];
+    if (cinemaFull && [CAPrefs shared].bubbleDisplayMode == 1) {
+        vis = NO;
+    }
     self.deskWazeBubble.suppressedByWorkspaceMode = !vis;
     self.deskWazeBubble.hidden = !vis;
     if (vis) {
@@ -482,7 +486,23 @@
     self.dockSplitButton.backgroundColor = isSplit
         ? [UIColor colorWithRed:0.12 green:0.72 blue:0.38 alpha:1.0]
         : [UIColor colorWithWhite:1.0 alpha:0.16];
+
+    if (self.landscapeStage && self.deskWorkspace && self.dockStrip) {
+        CGFloat stageW = self.landscapeStage.bounds.size.width;
+        CGFloat stageH = self.landscapeStage.bounds.size.height;
+        CGFloat dockW = 58.0;
+        BOOL cinemaFull = (workspace.mode == CAWorkspaceModeSingleApp && workspace.isCinemaFullscreenActive);
+        self.dockStrip.hidden = cinemaFull;
+        CGRect targetWsFrame = cinemaFull ? CGRectMake(0, 0, stageW, stageH) : CGRectMake(0, 0, stageW - dockW, stageH);
+        if (!CGRectEqualToRect(self.deskWorkspace.view.frame, targetWsFrame)) {
+            self.deskWorkspace.view.frame = targetWsFrame;
+        }
+    }
     [self syncDeskBubbleVisibility];
+}
+
+- (void)splitWorkspaceDidRequestMinimizeToCarHome:(CASplitWorkspaceViewController *)workspace {
+    [workspace showHomeGrid];
 }
 
 - (void)dismissSimulator {

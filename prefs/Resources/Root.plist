@@ -79,6 +79,63 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>Chế Độ 1 Màn Hình Xem Phim / Thể Thao (Full Hết Cỡ)</string>
+			<key>footerText</key>
+			<string>Khi mở 1 màn hình, CarAir bung tràn 100% toàn bộ màn hình xe (ẩn cả thanh Dock bên cạnh) kèm Thanh điều khiển rạp phim (tua thanh trượt, lùi/tiến 10s, Phát/Tạm dừng, phóng tràn khung, chuyển nhanh Chia đôi + Bản đồ, và tự ẩn sau 5 giây). Có thể chọn bất kỳ ứng dụng nào như YouTube, xem phim TorrPlayer, thể thao Aces, IPTV, SenPlayer, VidHub ngay tại đây hoặc bằng nút 🎬 App trên màn hình xe.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Ứng dụng Xem phim / Thể thao ưu tiên</string>
+			<key>detail</key>
+			<string>CACinemaAppPickerController</string>
+			<key>isController</key>
+			<true/>
+			<key>get</key>
+			<string>cinemaAppNameString:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>autoCinemaFullscreenSingleApp</string>
+			<key>label</key>
+			<string>Tự mở Full hết cỡ &amp; Thanh điều khiển khi mở 1 màn</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>defaultCinemaZoomMode</string>
+			<key>validTitles</key>
+			<array>
+				<string>Khít 100%</string>
+				<string>Tràn 115%</string>
+				<string>Rộng 128%</string>
+				<string>Khung Dọc</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>Bản Đồ Dẫn Đường &amp; Chia Đôi Màn Hình</string>
 			<key>footerText</key>
 			<string>Chọn nhanh giữa Waze và Google Maps (hoặc bất kỳ app bản đồ nào ở mục Khung Phải). Trên màn hình xe: kéo vạch giữa để chỉnh tỷ lệ 25–75%, chạm đúp vạch giữa để đảo Trái ↔ Phải, hoặc nhấn giữ nút ◫ trên thanh Dock / vạch giữa để đổi nhanh Waze ↔ Google Maps ngay trên xe.</string>

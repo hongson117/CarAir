@@ -47,6 +47,8 @@
             self.title = @"Ứng dụng đưa lên CarPlay";
         } else if (mode == CAPickerModeSingleLeftApp) {
             self.title = @"Chọn App Khung Trái";
+        } else if (mode == CAPickerModeSingleCinemaApp) {
+            self.title = @"Chọn App Full 1 Màn (Phim / Thể Thao)";
         } else {
             self.title = @"Chọn App Khung Phải";
         }
@@ -110,8 +112,16 @@
         [items addObject:item];
     }
 
-    // Sort: Bridged apps & non-Apple / User / TrollStore apps (like Waze Mod) first, then alphabetical
+    // Sort: In Cinema picker mode, prioritize Media/Movie/Sport apps (YouTube, TorrPlayer, Aces, IPTV, SenPlayer, VidHub...) first!
+    BOOL isCinemaPicker = (self.pickerMode == CAPickerModeSingleCinemaApp);
     [items sortUsingComparator:^NSComparisonResult(CAPrefsAppItem *a, CAPrefsAppItem *b) {
+        if (isCinemaPicker) {
+            BOOL aMedia = [CAPrefs isMediaOrCinemaCandidateBundleID:a.bundleID] ||
+                          [CAPrefs isMediaOrCinemaCandidateBundleID:a.name];
+            BOOL bMedia = [CAPrefs isMediaOrCinemaCandidateBundleID:b.bundleID] ||
+                          [CAPrefs isMediaOrCinemaCandidateBundleID:b.name];
+            if (aMedia != bMedia) return aMedia ? NSOrderedAscending : NSOrderedDescending;
+        }
         BOOL aBridged = [[CAPrefs shared] isAppBridged:a.bundleID];
         BOOL bBridged = [[CAPrefs shared] isAppBridged:b.bundleID];
         if (aBridged != bBridged) return aBridged ? NSOrderedAscending : NSOrderedDescending;
@@ -172,8 +182,14 @@
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else {
         cell.accessoryView = nil;
-        NSString *selectedID = (self.pickerMode == CAPickerModeSingleLeftApp)
-            ? [CAPrefs shared].leftBundleID : [CAPrefs shared].rightBundleID;
+        NSString *selectedID = nil;
+        if (self.pickerMode == CAPickerModeSingleLeftApp) {
+            selectedID = [CAPrefs shared].leftBundleID;
+        } else if (self.pickerMode == CAPickerModeSingleCinemaApp) {
+            selectedID = [CAPrefs shared].preferredCinemaBundleID;
+        } else {
+            selectedID = [CAPrefs shared].rightBundleID;
+        }
         cell.accessoryType = [item.bundleID isEqualToString:selectedID]
             ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -196,6 +212,8 @@
     [[CAPrefs shared] setApp:item.bundleID bridged:YES];
     if (self.pickerMode == CAPickerModeSingleLeftApp) {
         [[CAPrefs shared] updateValue:item.bundleID forKey:@"leftBundleID"];
+    } else if (self.pickerMode == CAPickerModeSingleCinemaApp) {
+        [[CAPrefs shared] selectPreferredCinemaBundleID:item.bundleID];
     } else {
         [[CAPrefs shared] updateValue:item.bundleID forKey:@"rightBundleID"];
     }
@@ -225,4 +243,8 @@
 
 @implementation CARightAppPickerController
 - (instancetype)init { return [super initWithMode:CAPickerModeSingleRightApp]; }
+@end
+
+@implementation CACinemaAppPickerController
+- (instancetype)init { return [super initWithMode:CAPickerModeSingleCinemaApp]; }
 @end

@@ -34,6 +34,9 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) CGFloat contentScale;
 @property (nonatomic, copy, readwrite) NSString *leftBundleID;
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
+@property (nonatomic, copy, readwrite) NSString *preferredCinemaBundleID;
+@property (nonatomic, readwrite) BOOL autoCinemaFullscreenSingleApp;
+@property (nonatomic, readwrite) NSInteger defaultCinemaZoomMode;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *bridgedBundleIDs;
 @property (nonatomic, readwrite) BOOL prefsFileReadableOnDisk;
 @end
@@ -68,6 +71,34 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
             [low containsString:@"map"]);
 }
 
++ (BOOL)isMediaOrCinemaCandidateBundleID:(NSString *)bundleID {
+    if (!bundleID.length || [self isNavigationBundleID:bundleID]) return NO;
+    NSString *low = bundleID.lowercaseString;
+    if ([low isEqualToString:@"com.google.ios.youtube"] ||
+        [low containsString:@"torr"] ||
+        [low containsString:@"ace"] ||
+        [low containsString:@"sport"] ||
+        [low containsString:@"iptv"] ||
+        [low containsString:@"senplayer"] ||
+        [low containsString:@"vidhub"] ||
+        [low containsString:@"media.hub"] ||
+        [low containsString:@"istb"] ||
+        [low containsString:@"player"] ||
+        [low containsString:@"vlc"] ||
+        [low containsString:@"infuse"] ||
+        [low containsString:@"netflix"] ||
+        [low containsString:@"fpt"] ||
+        [low containsString:@"tv360"] ||
+        [low containsString:@"vieon"] ||
+        [low containsString:@"apple.tv"] ||
+        [low containsString:@"tiktok"] ||
+        [low containsString:@"film"] ||
+        [low containsString:@"movie"]) {
+        return YES;
+    }
+    return NO;
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -95,6 +126,8 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         @"com.wuziqi.SenPlayer",
         @"com.mac.utility.media.hub",
         @"com.na.istb",
+        @"com.iptv.player",
+        @"com.apple.tv",
         @"com.google.gemini"
     ];
 }
@@ -107,14 +140,19 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
-    if (canMigrate && (![dict[@"migratedMultiMapV210"] boolValue] || ![dict[@"migratedCoolLifecycleV220"] boolValue])) {
+    if (canMigrate && (![dict[@"migratedMultiMapV210"] boolValue] ||
+                       ![dict[@"migratedCoolLifecycleV220"] boolValue] ||
+                       ![dict[@"migratedCinemaV230"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
         mut[@"migratedMultiMapV210"] = @YES;
         mut[@"migratedCleanVF8V205"] = @YES;
         mut[@"migratedCoolLifecycleV220"] = @YES;
+        mut[@"migratedCinemaV230"] = @YES;
         mut[@"showDiagnosticHUD"] = @NO;
         mut[@"wazeKeepAliveBackground"] = @NO;
         if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
+        if (mut[@"autoCinemaFullscreenSingleApp"] == nil) mut[@"autoCinemaFullscreenSingleApp"] = @YES;
+        if (mut[@"preferredCinemaBundleID"] == nil) mut[@"preferredCinemaBundleID"] = @"com.google.ios.youtube";
         if (mut[@"bubbleDisplayMode"] == nil) {
             BOOL wasEnabled = (mut[@"wazeBubbleEnabled"] != nil) ? [mut[@"wazeBubbleEnabled"] boolValue] : YES;
             mut[@"bubbleDisplayMode"] = wasEnabled ? @1 : @0;
@@ -130,6 +168,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
         [mset addObject:@"com.google.ios.youtube"];
         [mset addObject:@"com.waze.iphone"];
         [mset addObject:@"com.google.Maps"];
+        [mset addObject:@"com.iptv.player"];
         mut[@"bridgedBundleIDs"] = mset.array;
 
         if (![mut[@"preferredMapBundleID"] isKindOfClass:[NSString class]] ||
@@ -247,6 +286,18 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.rightBundleID = ([right isKindOfClass:[NSString class]] && right.length > 0)
         ? right : self.preferredMapBundleID;
 
+    NSString *prefCinema = dict[@"preferredCinemaBundleID"];
+    self.preferredCinemaBundleID = ([prefCinema isKindOfClass:[NSString class]] && prefCinema.length > 0)
+        ? prefCinema : @"com.google.ios.youtube";
+
+    NSNumber *autoCin = dict[@"autoCinemaFullscreenSingleApp"];
+    self.autoCinemaFullscreenSingleApp = (autoCin != nil) ? autoCin.boolValue : YES;
+
+    NSNumber *cinZoom = dict[@"defaultCinemaZoomMode"];
+    NSInteger zm = (cinZoom != nil) ? cinZoom.integerValue : 0;
+    if (zm < 0 || zm > 3) zm = 0;
+    self.defaultCinemaZoomMode = zm;
+
     NSArray *savedApps = dict[@"bridgedBundleIDs"];
     NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSet];
     if ([savedApps isKindOfClass:[NSArray class]] && savedApps.count > 0) {
@@ -261,7 +312,21 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     if (self.leftBundleID.length) [set addObject:self.leftBundleID];
     if (self.rightBundleID.length) [set addObject:self.rightBundleID];
     if (self.preferredMapBundleID.length) [set addObject:self.preferredMapBundleID];
+    if (self.preferredCinemaBundleID.length) [set addObject:self.preferredCinemaBundleID];
     self.bridgedBundleIDs = set.array;
+}
+
+- (void)selectPreferredCinemaBundleID:(NSString *)cinemaBundleID {
+    if (!cinemaBundleID.length) return;
+    NSString *path = [CAPrefs prefsPath];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+    dict[@"preferredCinemaBundleID"] = cinemaBundleID;
+    NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSetWithArray:self.bridgedBundleIDs ?: @[]];
+    [set addObject:cinemaBundleID];
+    dict[@"bridgedBundleIDs"] = set.array;
+    [dict writeToFile:path atomically:YES];
+    [self reload];
+    notify_post("com.carair.prefs.changed");
 }
 
 - (void)selectPreferredMapBundleID:(NSString *)mapBundleID {

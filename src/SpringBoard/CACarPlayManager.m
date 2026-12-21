@@ -195,7 +195,28 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self sendUDPToCarPlayApp:pkt];
 }
 
+- (BOOL)isCinemaFullMaxCurrentlyActive {
+    return (self.overlayVisible &&
+            self.carWorkspace != nil &&
+            self.carWorkspace.mode == CAWorkspaceModeSingleApp &&
+            self.carWorkspace.isCinemaFullscreenActive);
+}
+
+- (CGRect)effectiveCarWorkspaceFrame {
+    if ([self isCinemaFullMaxCurrentlyActive] &&
+        self.currentFullScreenSize.width > 200.0 &&
+        self.currentFullScreenSize.height > 180.0) {
+        // 100% Edge-to-Edge Full CarPlay Screen (covers Dock & removes all margins while watching movies!)
+        return CGRectMake(0.0, 0.0, self.currentFullScreenSize.width, self.currentFullScreenSize.height);
+    }
+    return self.currentContentFrame;
+}
+
 - (BOOL)shouldShowCarBubbleNow {
+    if ([self isCinemaFullMaxCurrentlyActive] && [CAPrefs shared].bubbleDisplayMode == 1) {
+        // Auto-hide Floating Speed Bubble in Full-Max Cinema Theater Mode so movie video is 100% unobstructed!
+        return NO;
+    }
     NSInteger wsMode = self.carWorkspace ? (NSInteger)self.carWorkspace.mode : 0;
     NSString *singleBid = self.carWorkspace ? self.carWorkspace.activeSingleBundleID : nil;
     return [[CAPrefs shared] shouldShowBubbleForOverlayVisible:self.overlayVisible
@@ -205,8 +226,29 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)syncCarRootWindowVisibility {
     BOOL bubbleVis = [self shouldShowCarBubbleNow];
+    BOOL cinemaFull = [self isCinemaFullMaxCurrentlyActive];
     if (self.carWorkspace && self.carWorkspace.view) {
         self.carWorkspace.view.hidden = !self.overlayVisible;
+        if (self.carRootWindow && self.carWorkspace.view.superview == self.carRootWindow) {
+            CGRect targetFrame = [self effectiveCarWorkspaceFrame];
+            self.carWorkspace.view.layer.cornerRadius = cinemaFull ? 0.0 : 12.0;
+            if (!CGRectEqualToRect(self.carWorkspace.view.frame, targetFrame)) {
+                self.carWorkspace.view.frame = targetFrame;
+                [self.carWorkspace.view setNeedsLayout];
+                [self.carWorkspace.view layoutIfNeeded];
+            }
+        } else if (self.offscreenHeadUnitWindow && self.carWorkspace.view.superview == self.offscreenHeadUnitWindow) {
+            CGRect targetFrame = cinemaFull
+                ? CGRectMake(0.0, 0.0, self.currentFullScreenSize.width, self.currentFullScreenSize.height)
+                : CGRectMake(0.0, 0.0, self.currentContentFrame.size.width, self.currentContentFrame.size.height);
+            self.offscreenHeadUnitWindow.frame = CGRectMake(-3000.0, -3000.0, targetFrame.size.width, targetFrame.size.height);
+            self.carWorkspace.view.layer.cornerRadius = 0.0;
+            if (!CGRectEqualToRect(self.carWorkspace.view.frame, targetFrame)) {
+                self.carWorkspace.view.frame = targetFrame;
+                [self.carWorkspace.view setNeedsLayout];
+                [self.carWorkspace.view layoutIfNeeded];
+            }
+        }
     }
     if (self.carWazeBubble) {
         self.carWazeBubble.suppressedByWorkspaceMode = !bubbleVis;
@@ -524,8 +566,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                       dockRight,
                       resolvedKey);
         } else {
-            if (!CGRectEqualToRect(self.carWorkspace.view.frame, contentFrame)) {
-                self.carWorkspace.view.frame = contentFrame;
+            CGRect effF = [self effectiveCarWorkspaceFrame];
+            if (!CGRectEqualToRect(self.carWorkspace.view.frame, effF)) {
+                self.carWorkspace.view.frame = effF;
                 [self.carWorkspace.view setNeedsLayout];
                 [self.carWorkspace.view layoutIfNeeded];
             }
@@ -1012,6 +1055,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self syncMapBackgroundKeepAlive];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
+}
+
+- (void)splitWorkspaceDidRequestMinimizeToCarHome:(__unused CASplitWorkspaceViewController *)workspace {
+    [self handleCarPlayHomeOrHide];
 }
 
 #pragma mark - Legacy In-Process Compatibility Stubs

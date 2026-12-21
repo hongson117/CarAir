@@ -1,5 +1,6 @@
 #import "CAHeadUnitServer.h"
 #import "CACarPlayManager.h"
+#import "CACinemaControlBarView.h"
 #import "CAAppLauncher.h"
 #import "CAIPCBridge.h"
 #import "CAWazeBubbleView.h"
@@ -225,20 +226,23 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 
 - (void)drawAppPaneInContext:(CGContextRef)ctx
                         rect:(CGRect)paneRect
-                    bundleID:(NSString *)bundleID {
-    UIBezierPath *clipPath = [UIBezierPath bezierPathWithRoundedRect:paneRect cornerRadius:10.0];
+                    bundleID:(NSString *)bundleID
+                cornerRadius:(CGFloat)cornerRadius
+                    zoomMult:(CGFloat)zoomMult {
+    UIBezierPath *clipPath = (cornerRadius > 0.1)
+        ? [UIBezierPath bezierPathWithRoundedRect:paneRect cornerRadius:cornerRadius]
+        : [UIBezierPath bezierPathWithRect:paneRect];
     CGContextSaveGState(ctx);
     [clipPath addClip];
 
-    [[UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:1.0] setFill];
+    [[UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:1.0] setFill];
     UIRectFill(paneRect);
 
     UIImage *snapImg = [self snapshotImageForBundleID:bundleID];
     if (snapImg && snapImg.size.width > 10 && snapImg.size.height > 10) {
-        // Aspect-fill top-aligned (matches CASceneHostView phone viewport scaling)
         CGFloat scaleW = paneRect.size.width / snapImg.size.width;
         CGFloat scaleH = paneRect.size.height / snapImg.size.height;
-        CGFloat s = MAX(scaleW, scaleH);
+        CGFloat s = MAX(scaleW, scaleH) * MAX(zoomMult, 1.0);
         CGFloat drawW = snapImg.size.width * s;
         CGFloat drawH = snapImg.size.height * s;
         CGRect drawRect = CGRectMake(paneRect.origin.x + (paneRect.size.width - drawW) * 0.5,
@@ -282,10 +286,24 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
     CACarPlayManager *cpm = [CACarPlayManager shared];
     CASplitWorkspaceViewController *ws = cpm.carWorkspace;
     BOOL overlayVis = cpm.isOverlayVisible && (ws != nil);
+    BOOL cinemaFull = overlayVis && (ws.mode == CAWorkspaceModeSingleApp) && ws.isCinemaFullscreenActive;
+
+    // Keep workspace layout geometry in sync with Full-Max (960x540) vs normal Dock-aware (902x540)
+    if (overlayVis && ws.isViewLoaded) {
+        CGRect desiredWsFrame = cinemaFull ? CGRectMake(0, 0, W, H) : CGRectMake(0, 0, contentW, H);
+        if (!CGRectEqualToRect(ws.view.frame, desiredWsFrame)) {
+            ws.view.frame = desiredWsFrame;
+            [ws.view setNeedsLayout];
+            [ws.view layoutIfNeeded];
+        }
+    }
 
     BOOL bubbleShouldShow = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:overlayVis
                                                                   workspaceMode:(ws ? (NSInteger)ws.mode : 0)
                                                                  singleBundleID:(ws ? ws.activeSingleBundleID : nil)];
+    if (cinemaFull && [CAPrefs shared].bubbleDisplayMode == 1) {
+        bubbleShouldShow = NO;
+    }
     if (bubbleShouldShow) {
         if (!self.renderBubble) {
             self.renderBubble = [[CAWazeBubbleView alloc] initWithFrame:CGRectMake(0, 0, 132, 48)];
@@ -349,8 +367,17 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
                 }];
             }
         } else if (ws.mode == CAWorkspaceModeSingleApp) {
-            CGRect singleRect = CGRectMake(3.0, 3.0, contentW - 6.0, H - 6.0);
-            [self drawAppPaneInContext:ctx rect:singleRect bundleID:ws.activeSingleBundleID];
+            if (cinemaFull) {
+                CGFloat zm = 1.0;
+                if (ws.cinemaZoomMode == 1) zm = 1.15;
+                else if (ws.cinemaZoomMode == 2) zm = 1.28;
+                CGRect fullCinemaRect = CGRectMake(0.0, 0.0, W, H);
+                [self drawAppPaneInContext:ctx rect:fullCinemaRect bundleID:ws.activeSingleBundleID cornerRadius:0.0 zoomMult:zm];
+                [hitBoxes addObject:@{ @"type" : @"cinema_canvas", @"rect" : [NSValue valueWithCGRect:fullCinemaRect] }];
+            } else {
+                CGRect singleRect = CGRectMake(3.0, 3.0, contentW - 6.0, H - 6.0);
+                [self drawAppPaneInContext:ctx rect:singleRect bundleID:ws.activeSingleBundleID cornerRadius:10.0 zoomMult:1.0];
+            }
         } else {
             // Pure Split-Screen (YouTube + Waze Mod) with ONLY a sleek minimal center grab bar!
             CGFloat ratio = [CAPrefs shared].splitRatio;
@@ -364,8 +391,8 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             CGRect divRect  = CGRectMake(CGRectGetMaxX(leftRect), 3.0, divW, H - 6.0);
             CGRect rightRect = CGRectMake(CGRectGetMaxX(divRect), 3.0, rightW, H - 6.0);
 
-            [self drawAppPaneInContext:ctx rect:leftRect bundleID:ws.leftBundleID];
-            [self drawAppPaneInContext:ctx rect:rightRect bundleID:ws.rightBundleID];
+            [self drawAppPaneInContext:ctx rect:leftRect bundleID:ws.leftBundleID cornerRadius:10.0 zoomMult:1.0];
+            [self drawAppPaneInContext:ctx rect:rightRect bundleID:ws.rightBundleID cornerRadius:10.0 zoomMult:1.0];
 
             // Slim minimal vertical grab handle bar in the center seam (4 x 48pt)
             CGRect grabBar = CGRectMake(CGRectGetMidX(divRect) - 2.0, H * 0.5 - 24.0, 4.0, 48.0);
@@ -379,8 +406,40 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
             }];
         }
 
-        // Composite interactive overlays (Quick Waze/Google Maps Picker Sheet or On-Car Touch Keyboard) when visible
+        // Composite interactive overlays (Cinema Theater Control Bar, Enter-Cinema Pill, Quick Sheet, or On-Car Touch Keyboard)
         if (overlayVis && ws && ws.isViewLoaded) {
+            if (cinemaFull && ws.cinemaControlBar && !ws.cinemaControlBar.hidden) {
+                [ws.cinemaControlBar layoutWithinWorkspaceBounds:CGRectMake(0, 0, W, H)];
+                CGContextSaveGState(ctx);
+                [ws.cinemaControlBar.layer renderInContext:ctx];
+                CGContextRestoreGState(ctx);
+
+                if (ws.cinemaControlBar.isHudExpanded) {
+                    UIView *hudCard = [ws.cinemaControlBar valueForKey:@"hudCard"];
+                    if (hudCard && !hudCard.hidden) {
+                        [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:hudCard.frame] }];
+                    }
+                    UIView *stripCard = [ws.cinemaControlBar valueForKey:@"appStripCard"];
+                    if (stripCard && !stripCard.hidden && stripCard.alpha > 0.05) {
+                        [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:stripCard.frame] }];
+                    }
+                } else {
+                    UIView *wakePill = [ws.cinemaControlBar valueForKey:@"wakeHandlePill"];
+                    if (wakePill && !wakePill.hidden) {
+                        [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:CGRectInset(wakePill.frame, -20.0, -12.0)] }];
+                    }
+                }
+            } else if (ws.mode == CAWorkspaceModeSingleApp && !cinemaFull) {
+                UIView *enterPill = [ws valueForKey:@"enterCinemaPillButton"];
+                if (enterPill && !enterPill.hidden) {
+                    CGContextSaveGState(ctx);
+                    CGContextTranslateCTM(ctx, enterPill.frame.origin.x, enterPill.frame.origin.y);
+                    [enterPill.layer renderInContext:ctx];
+                    CGContextRestoreGState(ctx);
+                    [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:CGRectInset(enterPill.frame, -6.0, -6.0)] }];
+                }
+            }
+
             UIView *pickerView = [ws valueForKey:@"pickerBackdrop"];
             UIView *kbView = [ws valueForKey:@"onCarKeyboard"];
             if (kbView && !kbView.hidden && ws.isOnCarKeyboardVisible) {
@@ -394,78 +453,80 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
                 CGContextSaveGState(ctx);
                 [pickerView.layer renderInContext:ctx];
                 CGContextRestoreGState(ctx);
-                [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:CGRectMake(0, 0, contentW, H)] }];
+                [hitBoxes addObject:@{ @"type" : @"ws_overlay", @"rect" : [NSValue valueWithCGRect:CGRectMake(0, 0, cinemaFull ? W : contentW, H)] }];
             }
         }
 
-        // Right-Hand CarPlay Status Bar / Dock (58pt)
-        CGRect dockRect = CGRectMake(contentW, 0, dockW, H);
-        [[UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:0.98] setFill];
-        UIRectFill(dockRect);
-        [[UIColor colorWithWhite:1.0 alpha:0.14] setFill];
-        UIRectFill(CGRectMake(contentW, 0, 1.0, H));
+        // Right-Hand CarPlay Status Bar / Dock (58pt) — hidden in Full-Max Cinema 1-Screen Mode so movie fills 100%!
+        if (!cinemaFull) {
+            CGRect dockRect = CGRectMake(contentW, 0, dockW, H);
+            [[UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:0.98] setFill];
+            UIRectFill(dockRect);
+            [[UIColor colorWithWhite:1.0 alpha:0.14] setFill];
+            UIRectFill(CGRectMake(contentW, 0, 1.0, H));
 
-        NSDateFormatter *df = [[NSDateFormatter alloc] init];
-        df.dateFormat = @"HH:mm";
-        NSString *timeStr = [df stringFromDate:[NSDate date]];
-        NSMutableParagraphStyle *dps = [[NSMutableParagraphStyle alloc] init];
-        dps.alignment = NSTextAlignmentCenter;
-        [timeStr drawInRect:CGRectMake(contentW + 2, 10, dockW - 4, 18) withAttributes:@{
-            NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold],
-            NSForegroundColorAttributeName : [UIColor whiteColor],
-            NSParagraphStyleAttributeName : dps
-        }];
-        [@"5G • WIFI" drawInRect:CGRectMake(contentW + 2, 27, dockW - 4, 11) withAttributes:@{
-            NSFontAttributeName : [UIFont systemFontOfSize:8.0 weight:UIFontWeightBold],
-            NSForegroundColorAttributeName : [UIColor colorWithRed:0.35 green:0.95 blue:0.70 alpha:0.9],
-            NSParagraphStyleAttributeName : dps
-        }];
+            NSDateFormatter *df = [[NSDateFormatter alloc] init];
+            df.dateFormat = @"HH:mm";
+            NSString *timeStr = [df stringFromDate:[NSDate date]];
+            NSMutableParagraphStyle *dps = [[NSMutableParagraphStyle alloc] init];
+            dps.alignment = NSTextAlignmentCenter;
+            [timeStr drawInRect:CGRectMake(contentW + 2, 10, dockW - 4, 18) withAttributes:@{
+                NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName : [UIColor whiteColor],
+                NSParagraphStyleAttributeName : dps
+            }];
+            [@"5G • WIFI" drawInRect:CGRectMake(contentW + 2, 27, dockW - 4, 11) withAttributes:@{
+                NSFontAttributeName : [UIFont systemFontOfSize:8.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName : [UIColor colorWithRed:0.35 green:0.95 blue:0.70 alpha:0.9],
+                NSParagraphStyleAttributeName : dps
+            }];
 
-        // Recent Dock App Icons (Left + Preferred Map app: Waze or Google Maps)
-        NSString *dockMapBid = (ws ? [ws preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID) ?: @"com.waze.iphone";
-        NSArray<NSString *> *dockBids = @[
-            [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube",
-            dockMapBid
-        ];
-        for (NSUInteger i = 0; i < dockBids.count; i++) {
-            NSString *bid = dockBids[i];
-            CGRect ir = CGRectMake(contentW + (dockW - 38.0) * 0.5, 48.0 + i * 48.0, 38.0, 38.0);
-            UIImage *ic = [[CAAppLauncher shared] iconForBundleID:bid];
-            if (ic) {
-                UIBezierPath *ip = [UIBezierPath bezierPathWithRoundedRect:ir cornerRadius:9.0];
-                CGContextSaveGState(ctx);
-                [ip addClip];
-                [ic drawInRect:ir];
-                CGContextRestoreGState(ctx);
+            // Recent Dock App Icons (Left + Preferred Map app: Waze or Google Maps)
+            NSString *dockMapBid = (ws ? [ws preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID) ?: @"com.waze.iphone";
+            NSArray<NSString *> *dockBids = @[
+                [CAPrefs shared].leftBundleID ?: @"com.google.ios.youtube",
+                dockMapBid
+            ];
+            for (NSUInteger i = 0; i < dockBids.count; i++) {
+                NSString *bid = dockBids[i];
+                CGRect ir = CGRectMake(contentW + (dockW - 38.0) * 0.5, 48.0 + i * 48.0, 38.0, 38.0);
+                UIImage *ic = [[CAAppLauncher shared] iconForBundleID:bid];
+                if (ic) {
+                    UIBezierPath *ip = [UIBezierPath bezierPathWithRoundedRect:ir cornerRadius:9.0];
+                    CGContextSaveGState(ctx);
+                    [ip addClip];
+                    [ic drawInRect:ir];
+                    CGContextRestoreGState(ctx);
+                }
+                [hitBoxes addObject:@{ @"type" : @"icon", @"bid" : bid, @"rect" : [NSValue valueWithCGRect:ir] }];
             }
-            [hitBoxes addObject:@{ @"type" : @"icon", @"bid" : bid, @"rect" : [NSValue valueWithCGRect:ir] }];
+
+            // CarPlay Dock Emerald Split-Screen Button (◫)
+            CGRect dockSplitR = CGRectMake(contentW + (dockW - 40.0) * 0.5, H - 98.0, 40.0, 38.0);
+            BOOL splitOn = overlayVis && (ws.mode == CAWorkspaceModeSplitScreen);
+            UIBezierPath *dsp = [UIBezierPath bezierPathWithRoundedRect:dockSplitR cornerRadius:10.0];
+            [(splitOn ? [UIColor colorWithRed:0.12 green:0.74 blue:0.40 alpha:1.0]
+                      : [UIColor colorWithRed:0.12 green:0.50 blue:0.32 alpha:0.85]) setFill];
+            [dsp fill];
+            [@"◫" drawInRect:CGRectOffset(dockSplitR, 0, 7) withAttributes:@{
+                NSFontAttributeName : [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName : [UIColor whiteColor],
+                NSParagraphStyleAttributeName : dps
+            }];
+            [hitBoxes addObject:@{ @"type" : @"split", @"rect" : [NSValue valueWithCGRect:dockSplitR] }];
+
+            // Native CarPlay Home Button
+            CGRect dockHomeR = CGRectMake(contentW + (dockW - 40.0) * 0.5, H - 50.0, 40.0, 38.0);
+            UIBezierPath *dhp = [UIBezierPath bezierPathWithRoundedRect:dockHomeR cornerRadius:10.0];
+            [[UIColor colorWithWhite:1.0 alpha:0.16] setFill];
+            [dhp fill];
+            [@"◉" drawInRect:CGRectOffset(dockHomeR, 0, 7) withAttributes:@{
+                NSFontAttributeName : [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName : [UIColor whiteColor],
+                NSParagraphStyleAttributeName : dps
+            }];
+            [hitBoxes addObject:@{ @"type" : @"home", @"rect" : [NSValue valueWithCGRect:dockHomeR] }];
         }
-
-        // CarPlay Dock Emerald Split-Screen Button (◫)
-        CGRect dockSplitR = CGRectMake(contentW + (dockW - 40.0) * 0.5, H - 98.0, 40.0, 38.0);
-        BOOL splitOn = overlayVis && (ws.mode == CAWorkspaceModeSplitScreen);
-        UIBezierPath *dsp = [UIBezierPath bezierPathWithRoundedRect:dockSplitR cornerRadius:10.0];
-        [(splitOn ? [UIColor colorWithRed:0.12 green:0.74 blue:0.40 alpha:1.0]
-                  : [UIColor colorWithRed:0.12 green:0.50 blue:0.32 alpha:0.85]) setFill];
-        [dsp fill];
-        [@"◫" drawInRect:CGRectOffset(dockSplitR, 0, 7) withAttributes:@{
-            NSFontAttributeName : [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold],
-            NSForegroundColorAttributeName : [UIColor whiteColor],
-            NSParagraphStyleAttributeName : dps
-        }];
-        [hitBoxes addObject:@{ @"type" : @"split", @"rect" : [NSValue valueWithCGRect:dockSplitR] }];
-
-        // Native CarPlay Home Button
-        CGRect dockHomeR = CGRectMake(contentW + (dockW - 40.0) * 0.5, H - 50.0, 40.0, 38.0);
-        UIBezierPath *dhp = [UIBezierPath bezierPathWithRoundedRect:dockHomeR cornerRadius:10.0];
-        [[UIColor colorWithWhite:1.0 alpha:0.16] setFill];
-        [dhp fill];
-        [@"◉" drawInRect:CGRectOffset(dockHomeR, 0, 7) withAttributes:@{
-            NSFontAttributeName : [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold],
-            NSForegroundColorAttributeName : [UIColor whiteColor],
-            NSParagraphStyleAttributeName : dps
-        }];
-        [hitBoxes addObject:@{ @"type" : @"home", @"rect" : [NSValue valueWithCGRect:dockHomeR] }];
 
         // Floating Speed / Limit / Turn Bubble (Smart: shown in 1-pane / Home, auto-hidden in 2-pane Split-Screen)
         if (bubbleShouldShow && self.renderBubble) {
@@ -578,8 +639,24 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                         NSInteger idx = MIN(count - 1, MAX(0, (NSInteger)floor((local.x / MAX(seg.bounds.size.width, 1.0)) * count)));
                         seg.selectedSegmentIndex = idx;
                         [seg sendActionsForControlEvents:UIControlEventValueChanged];
+                    } else if ([hit isKindOfClass:[UISlider class]]) {
+                        UISlider *sl = (UISlider *)hit;
+                        CGPoint local = [ws.view convertPoint:pt toView:sl];
+                        float frac = (float)MIN(1.0, MAX(0.0, local.x / MAX(sl.bounds.size.width, 1.0)));
+                        sl.value = sl.minimumValue + frac * (sl.maximumValue - sl.minimumValue);
+                        [sl sendActionsForControlEvents:UIControlEventTouchDown];
+                        [sl sendActionsForControlEvents:UIControlEventValueChanged];
+                        [sl sendActionsForControlEvents:UIControlEventTouchUpInside];
                     } else if ([hit isKindOfClass:[UIControl class]]) {
                         [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
+                    }
+                });
+                return;
+            } else if ([type isEqualToString:@"cinema_canvas"]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    CASplitWorkspaceViewController *ws = [CACarPlayManager shared].carWorkspace;
+                    if (ws && ws.isCinemaFullscreenActive && ws.cinemaControlBar && !ws.cinemaControlBar.isHudExpanded) {
+                        [ws.cinemaControlBar revealControlsAndResetAutoHideTimer];
                     }
                 });
                 return;
@@ -689,6 +766,55 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             [self sendCommandViaCarPlayApp:@"TAP_HOME"];
         } else if ([act isEqualToString:@"open"] && params[@"bid"].length) {
             [self sendCommandViaCarPlayApp:[NSString stringWithFormat:@"TAP_ICON|%@|%@", params[@"bid"], kCAHeadUnitMetricsStr]];
+        } else if ([act isEqualToString:@"cinema"]) {
+            NSString *cbid = params[@"bid"];
+            CGRect cf = CGRectMake(0, 0, kCAHeadUnitStageW - kCAHeadUnitDockW, kCAHeadUnitStageH);
+            CGSize fs = CGSizeMake(kCAHeadUnitStageW, kCAHeadUnitStageH);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CACarPlayManager *cpm = [CACarPlayManager shared];
+                if (!cpm.carWorkspace || !cpm.isOverlayVisible) {
+                    NSString *initialBid = cbid.length ? cbid : ([CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube");
+                    [cpm handleCarPlayOpenBundleID:initialBid
+                                      contentFrame:cf
+                                    fullScreenSize:fs
+                                         dockRight:YES
+                                          wireless:YES
+                                          screenID:@"HEADUNIT_USB_SIM"];
+                }
+                if (cbid.length) {
+                    [[CAPrefs shared] selectPreferredCinemaBundleID:cbid];
+                }
+                NSString *targetBid = cbid.length ? cbid : (cpm.carWorkspace.activeSingleBundleID.length
+                    ? cpm.carWorkspace.activeSingleBundleID
+                    : ([CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube"));
+                [cpm.carWorkspace openCinemaFullscreenWithApp:targetBid];
+            });
+        } else if ([act isEqualToString:@"cinema_toggle"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CASplitWorkspaceViewController *ws = [CACarPlayManager shared].carWorkspace;
+                if (ws && ws.mode == CAWorkspaceModeSingleApp) {
+                    [ws setCinemaFullscreenActive:!ws.isCinemaFullscreenActive animated:NO];
+                }
+            });
+        } else if ([act isEqualToString:@"cinema_zoom"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[CACarPlayManager shared].carWorkspace cycleCinemaZoomMode];
+            });
+        } else if ([act isEqualToString:@"cinema_bar"]) {
+            BOOL show = params[@"show"] ? [params[@"show"] boolValue] : YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CACinemaControlBarView *bar = [CACarPlayManager shared].carWorkspace.cinemaControlBar;
+                if (bar) {
+                    if (show) [bar revealControlsAndResetAutoHideTimer];
+                    else [bar collapseControlsToWakeHandleAnimated:NO];
+                }
+            });
+        } else if ([act isEqualToString:@"media_cmd"] && params[@"c"].length) {
+            NSString *mc = params[@"c"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *targetBid = [CACarPlayManager shared].carWorkspace.activeSingleBundleID;
+                [[CAIPCBridge shared] sendMediaCommand:mc toBundleID:targetBid];
+            });
         } else if ([act isEqualToString:@"swap"]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[CACarPlayManager shared].carWorkspace swapSplitPanes];
@@ -754,16 +880,21 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
         CACarPlayManager *cpm = [CACarPlayManager shared];
         CASplitWorkspaceViewController *ws = cpm.carWorkspace;
         CAWazeTelemetryState *wz = [CAIPCBridge shared].latestTelemetry;
+        CAMediaTelemetryState *mt = [CAIPCBridge shared].latestMediaTelemetry;
         int cpPid = [self runningCarPlayAppPID];
         NSMutableArray *appsArr = [NSMutableArray array];
         for (CAAppEntry *e in [[CAAppLauncher shared] bridgedAppEntries]) {
             [appsArr addObject:@{ @"bid" : e.bundleID ?: @"", @"name" : e.displayName ?: @"" }];
         }
+        BOOL cinemaFull = (cpm.isOverlayVisible && ws != nil && ws.mode == CAWorkspaceModeSingleApp && ws.isCinemaFullscreenActive);
         BOOL bubVis = [[CAPrefs shared] shouldShowBubbleForOverlayVisible:(cpm.isOverlayVisible && ws != nil)
                                                             workspaceMode:(ws ? (NSInteger)ws.mode : 0)
                                                            singleBundleID:(ws ? ws.activeSingleBundleID : nil)];
+        if (cinemaFull && [CAPrefs shared].bubbleDisplayMode == 1) {
+            bubVis = NO;
+        }
         statusDict = @{
-            @"version" : @"2.2.1",
+            @"version" : @"2.3.0",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),
@@ -771,6 +902,14 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             @"wireless" : @(cpm.isWirelessSession),
             @"mode" : @(ws ? (NSInteger)ws.mode : 0),
             @"singleApp" : ws.activeSingleBundleID ?: @"",
+            @"cinemaActive" : @(cinemaFull),
+            @"cinemaZoom" : @(ws ? ws.cinemaZoomMode : [CAPrefs shared].defaultCinemaZoomMode),
+            @"cinemaBarExpanded" : @((ws && ws.cinemaControlBar) ? ws.cinemaControlBar.isHudExpanded : NO),
+            @"preferredCinemaApp" : [CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube",
+            @"mediaPlaying" : @(mt ? mt.isPlaying : NO),
+            @"mediaElapsed" : @(mt ? mt.elapsedSec : 0.0),
+            @"mediaDuration" : @(mt ? mt.durationSec : 0.0),
+            @"mediaTitle" : (mt && mt.title.length) ? mt.title : @"",
             @"leftApp" : ws.leftBundleID ?: ([CAPrefs shared].leftBundleID ?: @""),
             @"rightApp" : ws.rightBundleID ?: ([CAPrefs shared].rightBundleID ?: @""),
             @"preferredMap" : [CAPrefs shared].preferredMapBundleID ?: @"",

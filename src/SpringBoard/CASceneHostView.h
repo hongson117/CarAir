@@ -7,6 +7,8 @@
 @property (nonatomic, copy, readonly) NSString *bundleID;
 @property (nonatomic, strong, readonly) FBScene *hostedScene;
 @property (nonatomic, strong) FBSDisplayConfiguration *targetDisplayConfiguration;
+@property (nonatomic, assign) BOOL cinemaLandscapeFullscreen;
+@property (nonatomic, assign) NSInteger cinemaZoomMode; // 0=Fit 100%, 1=Fill 115%, 2=Ultra 128%, 3=Portrait
 
 - (void)loadAppWithBundleID:(NSString *)bundleID;
 - (void)teardownHostedSceneAndRestore:(BOOL)restore;

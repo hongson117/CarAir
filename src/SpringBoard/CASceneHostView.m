@@ -1,5 +1,6 @@
 #import "CASceneHostView.h"
 #import "CAAppLauncher.h"
+#import "CAIPCBridge.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
 
@@ -14,6 +15,8 @@
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UIButton *retryButton;
 @property (nonatomic, assign) CGRect lastAppliedLogicalFrame;
+@property (nonatomic, assign) UIInterfaceOrientation lastAppliedOrientation;
+@property (nonatomic, assign) NSInteger lastAppliedZoomMode;
 @property (nonatomic, assign) NSUInteger loadGeneration;
 @property (nonatomic, assign) NSUInteger crashRecoveryCount;
 @property (nonatomic, assign) NSTimeInterval firstCrashRecoveryAt;
@@ -206,6 +209,7 @@
     if (!scene || !scene.isValid) return;
     self.hostedScene = scene;
     self.lastAppliedLogicalFrame = CGRectZero;
+    self.lastAppliedOrientation = UIInterfaceOrientationUnknown;
 
     if ([scene respondsToSelector:@selector(addObserver:)]) {
         @try { [scene addObserver:self]; } @catch (__unused NSException *e) {}
@@ -332,37 +336,83 @@
     [self refreshSceneGeometryForce:NO];
 }
 
+- (void)setCinemaLandscapeFullscreen:(BOOL)cinemaLandscapeFullscreen {
+    if (_cinemaLandscapeFullscreen == cinemaLandscapeFullscreen) return;
+    _cinemaLandscapeFullscreen = cinemaLandscapeFullscreen;
+    self.layer.cornerRadius = cinemaLandscapeFullscreen ? 0.0 : 10.0;
+    [self refreshSceneGeometryForce:YES];
+}
+
+- (void)setCinemaZoomMode:(NSInteger)cinemaZoomMode {
+    if (_cinemaZoomMode == cinemaZoomMode) return;
+    _cinemaZoomMode = cinemaZoomMode;
+    [self refreshSceneGeometryForce:YES];
+}
+
 - (void)refreshSceneGeometryForce:(BOOL)force {
     if (!self.hostedScene || !self.hostedScene.isValid || !self.presentationView) return;
     CGRect b = self.bounds;
     if (b.size.width < 40.0 || b.size.height < 40.0) return;
 
-    CGFloat scale = [CAPrefs shared].contentScale;
-    if (scale < 0.65 || scale > 1.15) scale = 0.85;
+    self.layer.cornerRadius = self.cinemaLandscapeFullscreen ? 0.0 : 10.0;
 
-    CGFloat maxScaleW = b.size.width / 375.0;
-    CGFloat maxScaleH = b.size.height / 460.0;
-    CGFloat effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
-    if (effScale < 0.24) effScale = 0.24;
+    CGRect logicalFrame = CGRectZero;
+    CGFloat effScale = 1.0;
+    CGFloat zoomMult = 1.0;
+    UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
 
-    CGFloat logicalW = round(b.size.width / effScale);
-    CGFloat logicalH = round(b.size.height / effScale);
-    CGRect logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+    if (self.cinemaLandscapeFullscreen && self.cinemaZoomMode != 3 && b.size.width >= b.size.height) {
+        // Cinema Full-Max 16:9 Widescreen Mode (0-degree upright Enhanced Windowing on landscape CarPlay display):
+        // Uses native iPhone Plus 16:9 landscape logical resolution (736x414, capped <= 780pt wide for ultra-wide
+        // 21:9 head units so @3x CoreAnimation backing stores never exceed tile limits) and fills 100% edge-to-edge!
+        CGFloat baseH = 414.0;
+        effScale = b.size.height / baseH;
+        if (effScale < 0.24) effScale = 0.24;
+        CGFloat logicalH = baseH;
+        CGFloat logicalW = MAX(640.0, round(b.size.width / effScale));
+        if (logicalW > 780.0) {
+            logicalW = 780.0;
+            effScale = b.size.width / logicalW;
+            logicalH = MAX(280.0, round(b.size.height / effScale));
+        }
+        logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+        if (self.cinemaZoomMode == 1) zoomMult = 1.15;
+        else if (self.cinemaZoomMode == 2) zoomMult = 1.28;
+        targetOrientation = UIInterfaceOrientationPortrait;
+    } else {
+        CGFloat scale = [CAPrefs shared].contentScale;
+        if (scale < 0.65 || scale > 1.15) scale = 0.85;
+
+        CGFloat maxScaleW = b.size.width / 375.0;
+        CGFloat maxScaleH = b.size.height / 460.0;
+        effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
+        if ((b.size.width / MAX(effScale, 0.01)) > 760.0) {
+            effScale = b.size.width / 760.0;
+        }
+        if (effScale < 0.24) effScale = 0.24;
+
+        CGFloat logicalW = round(b.size.width / effScale);
+        CGFloat logicalH = round(b.size.height / effScale);
+        logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+        targetOrientation = UIInterfaceOrientationPortrait;
+    }
 
     self.presentationView.transform = CGAffineTransformIdentity;
     self.presentationView.bounds = logicalFrame;
     self.presentationView.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    self.presentationView.transform = CGAffineTransformMakeScale(effScale, effScale);
+    self.presentationView.transform = CGAffineTransformMakeScale(effScale * zoomMult, effScale * zoomMult);
 
-    if (!force && CGRectEqualToRect(self.lastAppliedLogicalFrame, logicalFrame)) {
+    BOOL cinemaStateChanged = (self.lastAppliedZoomMode != (self.cinemaLandscapeFullscreen ? (100 + self.cinemaZoomMode) : -1));
+    BOOL orientChanged = (self.lastAppliedOrientation != targetOrientation);
+    if (!force && !orientChanged && !cinemaStateChanged && CGRectEqualToRect(self.lastAppliedLogicalFrame, logicalFrame)) {
         return;
     }
     self.lastAppliedLogicalFrame = logicalFrame;
+    self.lastAppliedOrientation = targetOrientation;
+    self.lastAppliedZoomMode = self.cinemaLandscapeFullscreen ? (100 + self.cinemaZoomMode) : -1;
 
     FBSDisplayConfiguration *disp = self.targetDisplayConfiguration
         ?: [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
-
-    UIInterfaceOrientation targetOrientation = UIInterfaceOrientationPortrait;
 
     [[CAAppLauncher shared] registerHostedScene:self.hostedScene
                                     targetFrame:logicalFrame
@@ -376,6 +426,16 @@
         }];
     } @catch (NSException *e) {
         CALogError(@"SCENE", @"updateSettingsWithBlock(%@) exception: %@", sc.identifier, e);
+    }
+
+    if (cinemaStateChanged && self.bundleID.length) {
+        NSString *orientCmd = self.cinemaLandscapeFullscreen ? @"MC_ORIENT|1" : @"MC_ORIENT|0";
+        [[CAIPCBridge shared] sendKeyboardCommand:orientCmd toBundleID:self.bundleID];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.bundleID.length) {
+                [[CAIPCBridge shared] sendKeyboardCommand:@"MC_QUERY" toBundleID:self.bundleID];
+            }
+        });
     }
 }
 

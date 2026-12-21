@@ -235,9 +235,9 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "- **Bong bóng thông minh tự tắt/mở & đồng bộ theo Bản đồ (`v2.2.1`):** Mặc định mở 1 cửa hiện bong bóng siêu nhẹ (không dùng kính mờ gây lag), mở 2 cửa Chia đôi tự ẩn bong bóng. Mở Google Maps bong bóng tự mang giao diện Google Maps & tắt sạch Waze; mở Waze bong bóng tự mang giao diện Waze & tắt sạch Google Maps.\n"
-                            "- **Tự động phát lại YouTube sau Camera 360 xe VinFast VF8:** Tự làm tươi `UIScenePresenter` và khôi phục phát `HAMPlayer` / `AVPlayer` ngay khi màn hình xe đóng camera 360 trả lại CarPlay.\n"
-                            "- **Kiến trúc đa tiến trình chuẩn iOS 16:** Gắn trực tiếp `UIRootSceneWindow` lên màn hình ngoài của xe (`AVExternalDevice` + `CADisplay`), kèm bàn phím cảm ứng trên màn xe và hỗ trợ đủ 3 kiến trúc (`iphoneos-arm64e` RootHide, `iphoneos-arm64` Rootless, `iphoneos-arm` Rootful)."
+                            "- **Chế độ 1 màn hình Full Hết Cỡ & Thanh điều khiển rạp phim (`v2.3.0`):** Mở 1 màn hình cho YouTube hoặc bất kỳ ứng dụng xem phim / thể thao nào (**TorrPlayer, Aces, IPTV Expert, SenPlayer, VidHub, iSTB...**) sẽ tự bung tràn 100% toàn bộ màn hình xe (ẩn thanh Dock, tỷ lệ 16:9 chuẩn nét, hỗ trợ Zoom `100% / 115% / 128%`) kèm thanh điều khiển phim (thanh kéo thời gian thực, lùi/tiến `10s`, Phát/Tạm dừng, đổi nhanh App xem phim/thể thao ngay trên xe, chuyển nhanh sang Chia đôi 2 màn, tự ẩn gọn sau 5 giây).\n"
+                            "- **Bong bóng thông minh tự tắt/mở & đồng bộ theo Bản đồ (`v2.2.1`):** Mặc định mở 1 cửa hiện bong bóng siêu nhẹ, mở 2 cửa Chia đôi hoặc đang xem phim Full hết cỡ tự ẩn bong bóng. Mở Google Maps bong bóng tự mang giao diện Google Maps & tắt sạch Waze; mở Waze bong bóng tự mang giao diện Waze & tắt sạch Google Maps.\n"
+                            "- **Tự động phát lại YouTube sau Camera 360 xe VinFast VF8:** Tự làm tươi `UIScenePresenter` và khôi phục phát `HAMPlayer` / `AVPlayer` ngay khi màn hình xe đóng camera 360 trả lại CarPlay."
                         ),
                     },
                 ],

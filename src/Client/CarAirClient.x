@@ -36,6 +36,15 @@ static NSTimeInterval gLastUserTouchInClientAt = 0;
 static BOOL gArmedCarCameraMediaResume = NO;
 static NSTimeInterval gArmedCarCameraAt = 0;
 
+// v2.3.0 Cinema Mode Live Movie Telemetry & Theater Control State
+static NSString *gCachedNowPlayingTitle = nil;
+static double gCachedNowPlayingDuration = 0.0;
+static double gCachedNowPlayingAnchorElapsed = 0.0;
+static NSTimeInterval gCachedNowPlayingAnchorAt = 0.0;
+static double gCachedNowPlayingRate = 0.0;
+static dispatch_source_t gMediaTelemetryTimer = nil;
+static NSTimeInterval gForceTelemetryReportUntil = 0.0;
+
 static void CAEnsureClientUDPSocket(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -242,7 +251,9 @@ static void CANoteMediaPlaybackRateChanged(float newRate) {
     if (newRate > 0.05f) {
         gClientMediaActivelyPlaying = YES;
         gLastClientMediaPlayingAt = now;
+        gForceTelemetryReportUntil = now + 4.0;
     } else {
+        gForceTelemetryReportUntil = now + 2.5;
         if (gClientMediaActivelyPlaying) {
             gClientMediaActivelyPlaying = NO;
             // Distinguish external CarPlay/Camera pause (no user touch inside app) vs manual user pause tap!
@@ -363,6 +374,159 @@ static void CAResumeClientMediaIfArmed(NSString *bundleID, NSString *triggerTag)
               bundleID, triggerTag, invokedRemoteCmd, nudgedAVPlayer);
 }
 
+#pragma mark - Cinema Full-Max Theater Telemetry & Playback Control (YouTube / TorrPlayer / Aces / IPTV / AVPlayer)
+
+static AVPlayer *CAPrimaryTrackedAVPlayer(void) {
+    CAEnsureMediaTrackingTables();
+    AVPlayer *best = nil;
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        if (!p || !p.currentItem) continue;
+        if (p.rate > 0.05f) return p;
+        if (!best) best = p;
+    }
+    return best;
+}
+
+static void CAComputeCurrentMediaProgress(BOOL *outPlaying, double *outElapsed, double *outDuration, NSString **outTitle) {
+    BOOL playing = CAClientIsMediaPlayingNow();
+    double el = 0.0;
+    double dur = 0.0;
+    NSString *title = gCachedNowPlayingTitle ?: @"";
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+
+    AVPlayer *avp = CAPrimaryTrackedAVPlayer();
+    if (avp && avp.currentItem) {
+        CMTime ct = [avp currentTime];
+        if (CMTIME_IS_NUMERIC(ct)) {
+            double s = CMTimeGetSeconds(ct);
+            if (isfinite(s) && s >= 0.0) el = s;
+        }
+        CMTime dt = avp.currentItem.duration;
+        if (CMTIME_IS_NUMERIC(dt) && !CMTIME_IS_INDEFINITE(dt)) {
+            double d = CMTimeGetSeconds(dt);
+            if (isfinite(d) && d > 0.0) dur = d;
+        }
+        if (avp.rate > 0.05f) playing = YES;
+    }
+
+    if (dur <= 0.1 && gCachedNowPlayingDuration > 0.1) {
+        dur = gCachedNowPlayingDuration;
+    }
+    if (el <= 0.01 && gCachedNowPlayingAnchorAt > 0.0) {
+        double dt = MAX(0.0, now - gCachedNowPlayingAnchorAt);
+        double rate = playing ? (gCachedNowPlayingRate > 0.05 ? gCachedNowPlayingRate : 1.0) : 0.0;
+        el = gCachedNowPlayingAnchorElapsed + dt * rate;
+        if (dur > 0.5 && el > dur) el = dur;
+    }
+    if (el <= 0.01) {
+        CAEnsureMediaTrackingTables();
+        for (AVSampleBufferRenderSynchronizer *sync in gTrackedRenderSyncs) {
+            if (sync && [sync respondsToSelector:@selector(currentTime)]) {
+                CMTime ct = [sync currentTime];
+                if (CMTIME_IS_NUMERIC(ct)) {
+                    double s = CMTimeGetSeconds(ct);
+                    if (isfinite(s) && s > 0.0) {
+                        el = s;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    NSDictionary *np = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    if (np) {
+        if (!title.length) {
+            id t = np[MPMediaItemPropertyTitle];
+            if ([t isKindOfClass:[NSString class]]) title = t;
+        }
+        if (dur <= 0.1) {
+            id d = np[MPMediaItemPropertyPlaybackDuration];
+            if ([d respondsToSelector:@selector(doubleValue)]) dur = MAX(0.0, [d doubleValue]);
+        }
+    }
+
+    if (outPlaying) *outPlaying = playing;
+    if (outElapsed) *outElapsed = MAX(0.0, el);
+    if (outDuration) *outDuration = MAX(0.0, dur);
+    if (outTitle) *outTitle = CASanitizeField(title);
+}
+
+static void CASendMediaTelemetryToSpringBoard(NSString *bundleID) {
+    if (gIsNavigationApp || !bundleID.length) return;
+    BOOL playing = NO;
+    double el = 0.0, dur = 0.0;
+    NSString *title = @"";
+    CAComputeCurrentMediaProgress(&playing, &el, &dur, &title);
+    CASendUDPToSpringBoard([NSString stringWithFormat:@"MEDIA_STATE|%@|play=%d|el=%.2f|dur=%.2f|title=%@",
+                            bundleID, playing ? 1 : 0, el, dur, title]);
+}
+
+static BOOL CAInvokeMPRemoteCommandWithOptions(MPRemoteCommand *cmd, unsigned int mrCommandType, NSDictionary *options) {
+    if (!cmd || !cmd.isEnabled) return NO;
+    Class evtCls = NSClassFromString(@"MPRemoteCommandEvent");
+    SEL evtSel = NSSelectorFromString(@"eventWithCommand:mediaRemoteType:options:");
+    SEL invSel = NSSelectorFromString(@"invokeCommandWithEvent:completion:");
+    if (!evtCls || ![evtCls respondsToSelector:evtSel] || ![cmd respondsToSelector:invSel]) return NO;
+    @try {
+        id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, cmd, mrCommandType, options ?: @{});
+        if (evt) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(cmd, invSel, evt, ^(__unused id statuses) {});
+            return YES;
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+static void CASeekClientMediaToSeconds(double targetSeconds, NSString *bundleID) {
+    if (!isfinite(targetSeconds) || targetSeconds < 0.0) targetSeconds = 0.0;
+    BOOL playing = NO;
+    double curEl = 0.0, curDur = 0.0;
+    NSString *title = nil;
+    CAComputeCurrentMediaProgress(&playing, &curEl, &curDur, &title);
+    if (curDur > 1.0 && targetSeconds > curDur) {
+        targetSeconds = curDur;
+    }
+
+    CAEnsureMediaTrackingTables();
+    for (AVPlayer *p in gTrackedAVPlayers) {
+        if (p && p.currentItem) {
+            @try {
+                [p seekToTime:CMTimeMakeWithSeconds(targetSeconds, 600)
+              toleranceBefore:kCMTimeZero
+               toleranceAfter:kCMTimeZero];
+            } @catch (__unused NSException *e) {}
+        }
+    }
+
+    MPRemoteCommandCenter *rcc = [MPRemoteCommandCenter sharedCommandCenter];
+    CAInvokeMPRemoteCommandWithOptions(rcc.changePlaybackPositionCommand,
+                                       24 /* kMRSeekToPlaybackPosition */,
+                                       @{ @"kMRMediaRemoteOptionPlaybackPosition" : @(targetSeconds) });
+
+    gCachedNowPlayingAnchorElapsed = targetSeconds;
+    gCachedNowPlayingAnchorAt = [[NSDate date] timeIntervalSince1970];
+    gForceTelemetryReportUntil = gCachedNowPlayingAnchorAt + 4.0;
+    CASendMediaTelemetryToSpringBoard(bundleID);
+}
+
+static void CAStartClientMediaTelemetryTimerIfNeeded(NSString *bundleID) {
+    if (gIsNavigationApp || !bundleID.length) return;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), 1 * NSEC_PER_SEC, (uint64_t)(0.2 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(t, ^{
+            NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+            if (CAClientIsMediaPlayingNow() || now <= gForceTelemetryReportUntil) {
+                CASendMediaTelemetryToSpringBoard(bundleID);
+            }
+        });
+        dispatch_resume(t);
+        gMediaTelemetryTimer = t;
+    });
+}
+
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
     if ([pkt isEqualToString:@"MEDIA_CAR_BORROW"]) {
         if (gIsNavigationApp) return;
@@ -392,6 +556,93 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
             gArmedCarCameraAt = now;
         }
         CAResumeClientMediaIfArmed(bundleID, @"MEDIA_CAR_RETURN");
+        return;
+    }
+
+    // Cinema Full-Max 1-Screen Theater Control Commands (MC_*)
+    if ([pkt isEqualToString:@"MC_QUERY"]) {
+        gForceTelemetryReportUntil = [[NSDate date] timeIntervalSince1970] + 4.0;
+        CASendMediaTelemetryToSpringBoard(bundleID);
+        return;
+    }
+    if ([pkt hasPrefix:@"MC_ORIENT|"]) {
+        gForceTelemetryReportUntil = [[NSDate date] timeIntervalSince1970] + 3.0;
+        [UIViewController attemptRotationToDeviceOrientation];
+        CASendMediaTelemetryToSpringBoard(bundleID);
+        return;
+    }
+    if ([pkt isEqualToString:@"MC_TOGGLE"] || [pkt isEqualToString:@"MC_PLAY"] || [pkt isEqualToString:@"MC_PAUSE"]) {
+        BOOL currentlyPlaying = CAClientIsMediaPlayingNow();
+        BOOL wantPlay = [pkt isEqualToString:@"MC_PLAY"] || ([pkt isEqualToString:@"MC_TOGGLE"] && !currentlyPlaying);
+        gLastUserTouchInClientAt = [[NSDate date] timeIntervalSince1970];
+        gArmedCarCameraMediaResume = NO;
+        MPRemoteCommandCenter *rcc = [MPRemoteCommandCenter sharedCommandCenter];
+        if (wantPlay) {
+            [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            CAFlushAnyFailedVideoDisplayLayers();
+            BOOL ok = CAInvokeMPRemoteCommandWithOptions(rcc.playCommand, 0 /* kMRPlay */, nil);
+            if (!ok) CAInvokeMPRemoteCommandWithOptions(rcc.togglePlayPauseCommand, 2 /* kMRTogglePlayPause */, nil);
+            CAEnsureMediaTrackingTables();
+            for (AVPlayer *p in gTrackedAVPlayers) {
+                if (p && p.currentItem && p.rate < 0.05f) [p play];
+            }
+            gCachedNowPlayingRate = 1.0;
+        } else {
+            BOOL ok = CAInvokeMPRemoteCommandWithOptions(rcc.pauseCommand, 1 /* kMRPause */, nil);
+            if (!ok) CAInvokeMPRemoteCommandWithOptions(rcc.togglePlayPauseCommand, 2 /* kMRTogglePlayPause */, nil);
+            CAEnsureMediaTrackingTables();
+            for (AVPlayer *p in gTrackedAVPlayers) {
+                if (p && p.rate > 0.05f) [p pause];
+            }
+            BOOL pl = NO; double el = 0, dur = 0; NSString *tt = nil;
+            CAComputeCurrentMediaProgress(&pl, &el, &dur, &tt);
+            gCachedNowPlayingAnchorElapsed = el;
+            gCachedNowPlayingAnchorAt = [[NSDate date] timeIntervalSince1970];
+            gCachedNowPlayingRate = 0.0;
+        }
+        gForceTelemetryReportUntil = [[NSDate date] timeIntervalSince1970] + 4.0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CASendMediaTelemetryToSpringBoard(bundleID);
+        });
+        return;
+    }
+    if ([pkt hasPrefix:@"MC_SKIP|"]) {
+        double delta = [[pkt substringFromIndex:8] doubleValue];
+        BOOL pl = NO; double curEl = 0.0, curDur = 0.0; NSString *tt = nil;
+        CAComputeCurrentMediaProgress(&pl, &curEl, &curDur, &tt);
+        MPRemoteCommandCenter *rcc = [MPRemoteCommandCenter sharedCommandCenter];
+        MPSkipIntervalCommand *skipCmd = (delta >= 0.0) ? rcc.skipForwardCommand : rcc.skipBackwardCommand;
+        if (skipCmd && skipCmd.isEnabled && !CAPrimaryTrackedAVPlayer()) {
+            CAInvokeMPRemoteCommandWithOptions(skipCmd,
+                                               (delta >= 0.0) ? 17 /* kMRSkipForward */ : 18 /* kMRSkipBackward */,
+                                               @{ @"kMRMediaRemoteOptionSkipInterval" : @(fabs(delta)) });
+            gCachedNowPlayingAnchorElapsed = MAX(0.0, curEl + delta);
+            gCachedNowPlayingAnchorAt = [[NSDate date] timeIntervalSince1970];
+            CASendMediaTelemetryToSpringBoard(bundleID);
+        } else {
+            CASeekClientMediaToSeconds(MAX(0.0, curEl + delta), bundleID);
+        }
+        return;
+    }
+    if ([pkt hasPrefix:@"MC_SEEK|"]) {
+        double target = [[pkt substringFromIndex:8] doubleValue];
+        CASeekClientMediaToSeconds(target, bundleID);
+        return;
+    }
+    if ([pkt isEqualToString:@"MC_NEXT"]) {
+        CAInvokeMPRemoteCommandWithOptions([MPRemoteCommandCenter sharedCommandCenter].nextTrackCommand, 4 /* kMRNextTrack */, nil);
+        gForceTelemetryReportUntil = [[NSDate date] timeIntervalSince1970] + 4.0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CASendMediaTelemetryToSpringBoard(bundleID);
+        });
+        return;
+    }
+    if ([pkt isEqualToString:@"MC_PREV"]) {
+        CAInvokeMPRemoteCommandWithOptions([MPRemoteCommandCenter sharedCommandCenter].previousTrackCommand, 5 /* kMRPreviousTrack */, nil);
+        gForceTelemetryReportUntil = [[NSDate date] timeIntervalSince1970] + 4.0;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CASendMediaTelemetryToSpringBoard(bundleID);
+        });
         return;
     }
 
@@ -1010,7 +1261,39 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end
 
-// Wireless CarPlay encodes the display via AirPlay H.264, which sets UIScreen.isCaptured = YES and exposes
+%hook MPNowPlayingInfoCenter
+
+- (void)setNowPlayingInfo:(NSDictionary<NSString *, id> *)nowPlayingInfo {
+    %orig;
+    if (!gIsNavigationApp && nowPlayingInfo) {
+        id titleObj = nowPlayingInfo[MPMediaItemPropertyTitle];
+        if ([titleObj isKindOfClass:[NSString class]] && [(NSString *)titleObj length] > 0) {
+            gCachedNowPlayingTitle = [(NSString *)titleObj copy];
+        }
+        id durObj = nowPlayingInfo[MPMediaItemPropertyPlaybackDuration];
+        if ([durObj respondsToSelector:@selector(doubleValue)]) {
+            gCachedNowPlayingDuration = MAX(0.0, [durObj doubleValue]);
+        }
+        id elObj = nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime];
+        if ([elObj respondsToSelector:@selector(doubleValue)]) {
+            gCachedNowPlayingAnchorElapsed = MAX(0.0, [elObj doubleValue]);
+            gCachedNowPlayingAnchorAt = [[NSDate date] timeIntervalSince1970];
+        }
+        id rateObj = nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate];
+        if ([rateObj respondsToSelector:@selector(doubleValue)]) {
+            gCachedNowPlayingRate = [rateObj doubleValue];
+            CANoteMediaPlaybackRateChanged((float)gCachedNowPlayingRate);
+        }
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        if (bid.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CASendMediaTelemetryToSpringBoard(bid);
+            });
+        }
+    }
+}
+
+%end, which sets UIScreen.isCaptured = YES and exposes
 // a secondary CarPlay UIScreen in +[UIScreen screens]. Mask both inside bridged phone-UI apps so video players
 // (YouTube, Safari, VidHub, SenPlayer, iSTB) and Waze Mod never switch into "External Display / CarPlay Active" lockout.
 %hook UIScreen
@@ -1344,12 +1627,13 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.2.1 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.3.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
         CAStartClientKeyboardBridge(bundleID);
+        CAStartClientMediaTelemetryTimerIfNeeded(bundleID);
 
         if (!gIsNavigationApp) {
             [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification

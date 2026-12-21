@@ -1,5 +1,6 @@
 #import "CASplitWorkspaceViewController.h"
 #import "CASceneHostView.h"
+#import "CACinemaControlBarView.h"
 #import "CAOnCarKeyboardView.h"
 #import "CAAppLauncher.h"
 #import "CAIPCBridge.h"
@@ -13,6 +14,10 @@
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
 @property (nonatomic, assign, readwrite) CGFloat splitRatio;
 @property (nonatomic, assign, readwrite, getter=isOnCarKeyboardVisible) BOOL onCarKeyboardVisible;
+@property (nonatomic, assign, readwrite, getter=isCinemaFullscreenActive) BOOL cinemaFullscreenActive;
+@property (nonatomic, assign, readwrite) NSInteger cinemaZoomMode;
+@property (nonatomic, strong, readwrite) CACinemaControlBarView *cinemaControlBar;
+@property (nonatomic, strong) UIButton *enterCinemaPillButton;
 
 // Home Grid
 @property (nonatomic, strong) UIView *homeGridContainer;
@@ -27,9 +32,9 @@
 @property (nonatomic, strong) UIView *dividerLine;
 @property (nonatomic, assign) CGFloat panStartRatio;
 
-// Inline Quick Map & App Picker Sheet
+// Inline Quick Map & App Picker Sheet (0 = Cinema Full 1-Screen, 1 = Left Pane, 2 = Right Map Pane)
 @property (nonatomic, strong) UIView *pickerBackdrop;
-@property (nonatomic, assign) BOOL pickingRightSide;
+@property (nonatomic, assign) NSInteger pickerTargetSlot;
 
 // On-Car Touch Keyboard (Avangelista/CarTube inspired)
 @property (nonatomic, strong) CAOnCarKeyboardView *onCarKeyboard;
@@ -136,10 +141,12 @@
     _leftBundleID = [CAPrefs shared].leftBundleID;
     _rightBundleID = [[CAAppLauncher shared] isAppInstalled:[CAPrefs shared].rightBundleID]
         ? [CAPrefs shared].rightBundleID : [self preferredMapBundleID];
-    _pickingRightSide = YES;
+    _pickerTargetSlot = 2;
+    _cinemaZoomMode = [CAPrefs shared].defaultCinemaZoomMode;
 
     [self buildHomeGridUI];
     [self buildScenePanesUI];
+    [self buildCinemaControlBarUI];
     [self buildOnCarKeyboardUI];
     [self showHomeGrid];
 
@@ -325,6 +332,139 @@
     }
 }
 
+#pragma mark - 1-Screen Cinema Full-Max Mode & Movie Playback Control Bar
+
+- (void)buildCinemaControlBarUI {
+    CACinemaControlBarView *bar = [[CACinemaControlBarView alloc] initWithFrame:self.view.bounds];
+    bar.hidden = YES;
+    __weak typeof(self) weakSelf = self;
+    bar.onTogglePlayPause = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [[CAIPCBridge shared] sendMediaCommand:@"MC_TOGGLE" toBundleID:strongSelf.activeSingleBundleID];
+    };
+    bar.onSkipSeconds = ^(NSInteger deltaSeconds) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [[CAIPCBridge shared] sendMediaCommand:[NSString stringWithFormat:@"MC_SKIP|%ld", (long)deltaSeconds]
+                                    toBundleID:strongSelf.activeSingleBundleID];
+    };
+    bar.onSeekToSeconds = ^(double targetSeconds) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [[CAIPCBridge shared] sendMediaCommand:[NSString stringWithFormat:@"MC_SEEK|%.2f", targetSeconds]
+                                    toBundleID:strongSelf.activeSingleBundleID];
+    };
+    bar.onPreviousTrack = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [[CAIPCBridge shared] sendMediaCommand:@"MC_PREV" toBundleID:strongSelf.activeSingleBundleID];
+    };
+    bar.onNextTrack = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [[CAIPCBridge shared] sendMediaCommand:@"MC_NEXT" toBundleID:strongSelf.activeSingleBundleID];
+    };
+    bar.onCycleZoomMode = ^{
+        [weakSelf cycleCinemaZoomMode];
+    };
+    bar.onSelectCinemaApp = ^(NSString *bundleID) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !bundleID.length) return;
+        [[CAPrefs shared] selectPreferredCinemaBundleID:bundleID];
+        [strongSelf openCinemaFullscreenWithApp:bundleID];
+    };
+    bar.onOpenSplitScreen = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *mediaBid = strongSelf.activeSingleBundleID.length ? strongSelf.activeSingleBundleID : [CAPrefs shared].leftBundleID;
+        if ([CAPrefs isNavigationBundleID:mediaBid]) mediaBid = @"com.google.ios.youtube";
+        [strongSelf openSplitScreenWithLeft:mediaBid right:[strongSelf preferredMapBundleID]];
+    };
+    bar.onExitCinemaFullscreen = ^{
+        [weakSelf setCinemaFullscreenActive:NO animated:YES];
+    };
+    bar.onGoCarPlayHome = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if ([strongSelf.delegate respondsToSelector:@selector(splitWorkspaceDidRequestMinimizeToCarHome:)]) {
+            [strongSelf.delegate splitWorkspaceDidRequestMinimizeToCarHome:strongSelf];
+        } else {
+            [strongSelf showHomeGrid];
+        }
+    };
+    [self.view addSubview:bar];
+    self.cinemaControlBar = bar;
+
+    // Quick floating entry pill when viewing any 1-pane app in normal non-cinema mode
+    UIButton *pill = [UIButton buttonWithType:UIButtonTypeSystem];
+    [pill setTitle:@"🎬 Full Phim" forState:UIControlStateNormal];
+    [pill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    pill.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    pill.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.13 alpha:0.82];
+    pill.layer.cornerRadius = 14.0;
+    pill.layer.borderWidth = 1.0;
+    pill.layer.borderColor = [UIColor colorWithRed:0.95 green:0.25 blue:0.30 alpha:0.75].CGColor;
+    pill.hidden = YES;
+    [pill addTarget:self action:@selector(handleEnterCinemaPillTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:pill];
+    self.enterCinemaPillButton = pill;
+}
+
+- (void)handleEnterCinemaPillTapped {
+    [self setCinemaFullscreenActive:YES animated:YES];
+}
+
+- (void)openCinemaFullscreenWithApp:(NSString *)bundleID {
+    NSString *target = bundleID.length ? bundleID : ([CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube");
+    if (![[CAAppLauncher shared] isAppInstalled:target]) {
+        target = @"com.google.ios.youtube";
+    }
+    if (![[CAPrefs shared] isAppBridged:target]) {
+        [[CAPrefs shared] setApp:target bridged:YES];
+    }
+    self.cinemaFullscreenActive = YES;
+    [self openSingleApp:target];
+    [self setCinemaFullscreenActive:YES animated:NO];
+}
+
+- (void)setCinemaFullscreenActive:(BOOL)active animated:(BOOL)animated {
+    if (self.mode != CAWorkspaceModeSingleApp) {
+        active = NO;
+    }
+    self.cinemaFullscreenActive = active;
+    self.leftPane.cinemaLandscapeFullscreen = active;
+    self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
+
+    self.cinemaControlBar.hidden = !active;
+    self.enterCinemaPillButton.hidden = (self.mode != CAWorkspaceModeSingleApp) || active;
+
+    if (active) {
+        [self.cinemaControlBar updateActiveBundleID:self.activeSingleBundleID zoomMode:self.cinemaZoomMode];
+        [self.view bringSubviewToFront:self.cinemaControlBar];
+        [self.cinemaControlBar revealControlsAndResetAutoHideTimer];
+        if (self.activeSingleBundleID.length) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"MC_QUERY" toBundleID:self.activeSingleBundleID];
+        }
+    } else if (self.mode == CAWorkspaceModeSingleApp) {
+        [self.view bringSubviewToFront:self.enterCinemaPillButton];
+    }
+
+    if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
+        [self.delegate splitWorkspaceDidUpdateState:self];
+    }
+    [self layoutWorkspaceAnimated:animated];
+    [self.leftPane refreshSceneGeometryForce:YES];
+}
+
+- (void)cycleCinemaZoomMode {
+    self.cinemaZoomMode = (self.cinemaZoomMode + 1) % 4;
+    [[CAPrefs shared] updateValue:@(self.cinemaZoomMode) forKey:@"defaultCinemaZoomMode"];
+    self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
+    [self.cinemaControlBar updateActiveBundleID:self.activeSingleBundleID zoomMode:self.cinemaZoomMode];
+    [self.leftPane refreshSceneGeometryForce:YES];
+}
+
 #pragma mark - On-Car Touch Keyboard (Avangelista/CarTube Inspired)
 
 - (void)buildOnCarKeyboardUI {
@@ -490,7 +630,13 @@
         self.homeGridContainer.frame = b;
 
         if (self.mode == CAWorkspaceModeSingleApp) {
-            self.leftPane.frame = CGRectInset(b, 2.0, 2.0);
+            self.leftPane.frame = self.cinemaFullscreenActive ? b : CGRectInset(b, 2.0, 2.0);
+            if (self.cinemaControlBar) {
+                [self.cinemaControlBar layoutWithinWorkspaceBounds:b];
+            }
+            if (self.enterCinemaPillButton) {
+                self.enterCinemaPillButton.frame = CGRectMake(MAX(8.0, b.size.width - 106.0), 8.0, 98.0, 28.0);
+            }
         } else if (self.mode == CAWorkspaceModeSplitScreen) {
             CGFloat pad = 3.0;
             CGFloat gap = 10.0;
@@ -529,6 +675,10 @@
     [self dismissInlinePicker];
     [self hideOnCarKeyboardForBundleID:nil];
     self.mode = CAWorkspaceModeHomeGrid;
+    self.cinemaFullscreenActive = NO;
+    self.leftPane.cinemaLandscapeFullscreen = NO;
+    self.cinemaControlBar.hidden = YES;
+    self.enterCinemaPillButton.hidden = YES;
     self.homeGridContainer.hidden = NO;
     self.leftPane.hidden = YES;
     self.rightPane.hidden = YES;
@@ -547,6 +697,9 @@
     NSString *prevLeft = self.leftPane.bundleID ?: self.leftBundleID;
     NSString *prevRight = self.rightPane.bundleID ?: self.rightBundleID;
 
+    if (![[CAPrefs shared] isAppBridged:bundleID]) {
+        [[CAPrefs shared] setApp:bundleID bridged:YES];
+    }
     if ([CAPrefs isNavigationBundleID:bundleID]) {
         [[CAPrefs shared] selectPreferredMapBundleID:bundleID];
         [[CAIPCBridge shared] syncActiveMapBundleID:bundleID];
@@ -561,15 +714,48 @@
         [self.rightPane teardownHostedSceneAndRestore:YES];
     }
 
+    BOOL wantCinema = self.cinemaFullscreenActive;
+    if (![self.activeSingleBundleID isEqualToString:bundleID] || self.mode != CAWorkspaceModeSingleApp) {
+        BOOL isMediaCandidate = [CAPrefs isMediaOrCinemaCandidateBundleID:bundleID] ||
+                                [bundleID isEqualToString:([CAPrefs shared].preferredCinemaBundleID ?: @"")];
+        wantCinema = ([CAPrefs shared].autoCinemaFullscreenSingleApp && isMediaCandidate && ![CAPrefs isNavigationBundleID:bundleID]);
+        if (self.cinemaFullscreenActive && ![CAPrefs isNavigationBundleID:bundleID]) {
+            wantCinema = YES;
+        }
+    }
+
     self.activeSingleBundleID = bundleID;
     self.mode = CAWorkspaceModeSingleApp;
+    self.cinemaFullscreenActive = wantCinema;
+    self.leftPane.cinemaLandscapeFullscreen = wantCinema;
+    self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
+
     self.homeGridContainer.hidden = YES;
     self.leftPane.hidden = NO;
     self.rightPane.hidden = YES;
     self.dividerTouchBar.hidden = YES;
+    self.cinemaControlBar.hidden = !wantCinema;
+    self.enterCinemaPillButton.hidden = wantCinema;
+
+    if ([self.delegate respondsToSelector:@selector(splitWorkspaceDidUpdateState:)]) {
+        [self.delegate splitWorkspaceDidUpdateState:self];
+    }
 
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:bundleID];
+
+    if (wantCinema) {
+        [self.cinemaControlBar updateActiveBundleID:bundleID zoomMode:self.cinemaZoomMode];
+        [self.view bringSubviewToFront:self.cinemaControlBar];
+        [self.cinemaControlBar revealControlsAndResetAutoHideTimer];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.mode == CAWorkspaceModeSingleApp && [self.activeSingleBundleID isEqualToString:bundleID]) {
+                [[CAIPCBridge shared] sendKeyboardCommand:@"MC_QUERY" toBundleID:bundleID];
+            }
+        });
+    } else {
+        [self.view bringSubviewToFront:self.enterCinemaPillButton];
+    }
 
     if (![CAPrefs shared].wazeKeepAliveBackground) {
         if ([CAPrefs isNavigationBundleID:bundleID]) {
@@ -604,6 +790,10 @@
     }
 
     [self dismissInlinePicker];
+    self.cinemaFullscreenActive = NO;
+    self.leftPane.cinemaLandscapeFullscreen = NO;
+    self.cinemaControlBar.hidden = YES;
+    self.enterCinemaPillButton.hidden = YES;
     self.leftBundleID = lBid;
     self.rightBundleID = rBid;
     self.splitRatio = [CAPrefs shared].splitRatio;
@@ -799,22 +989,28 @@
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 
-    // Row 1: [🗺 Waze] [📍 Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
+    // Row 1: [🎬 Full Phim] [🗺 Waze] [📍 Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
     NSString *curMap = [self preferredMapBundleID];
     BOOL isWaze = [curMap isEqualToString:@"com.waze.iphone"];
     BOOL isGMaps = [curMap isEqualToString:@"com.google.Maps"];
 
     CGFloat topY = 8.0;
-    CGFloat gap = 6.0;
-    CGFloat closeW = 50.0;
-    CGFloat availPillsW = cardW - 20.0 - closeW - gap * 4.0;
-    CGFloat mapBtnW = floor(availPillsW * 0.31);
-    CGFloat toolBtnW = floor((availPillsW - mapBtnW * 2.0) * 0.5);
+    CGFloat gap = 5.0;
+    CGFloat closeW = 46.0;
+    CGFloat availPillsW = cardW - 20.0 - closeW - gap * 5.0;
+    CGFloat fullBtnW = floor(availPillsW * 0.24);
+    CGFloat mapBtnW = floor(availPillsW * 0.24);
+    CGFloat toolBtnW = floor((availPillsW - fullBtnW - mapBtnW * 2.0) * 0.5);
+
+    UIButton *cinemaBtn = [self makeQuickActionPillWithTitle:@"🎬 Full Phim"
+                                                      active:self.cinemaFullscreenActive
+                                                      action:@selector(handleQuickOpenCinemaFromSheet)];
+    cinemaBtn.frame = CGRectMake(10.0, topY, fullBtnW, 28.0);
 
     UIButton *wazeBtn = [self makeQuickActionPillWithTitle:@"🗺 Waze" active:isWaze action:@selector(handleQuickPickWaze)];
-    wazeBtn.frame = CGRectMake(10.0, topY, mapBtnW, 28.0);
+    wazeBtn.frame = CGRectMake(CGRectGetMaxX(cinemaBtn.frame) + gap, topY, mapBtnW, 28.0);
 
-    UIButton *gmapsBtn = [self makeQuickActionPillWithTitle:@"📍 Google Maps" active:isGMaps action:@selector(handleQuickPickGoogleMaps)];
+    UIButton *gmapsBtn = [self makeQuickActionPillWithTitle:@"📍 G.Maps" active:isGMaps action:@selector(handleQuickPickGoogleMaps)];
     gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 28.0);
 
     UIButton *swapBtn = [self makeQuickActionPillWithTitle:@"⇄ Đảo" active:NO action:@selector(handleQuickSwapFromSheet)];
@@ -826,7 +1022,7 @@
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.42 blue:0.40 alpha:1.0] forState:UIControlStateNormal];
-    closeBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
     closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 28.0);
     [closeBtn addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
@@ -860,13 +1056,32 @@
     killMapBtn.frame = CGRectMake(CGRectGetMaxX(bubbleToggleBtn.frame) + gap, row2Y, killW, 27.0);
     [killMapBtn addTarget:self action:@selector(handleQuickKillMapFromSheet) forControlEvents:UIControlEventTouchUpInside];
 
-    UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[@"Chọn App Khung Trái", @"Chọn App Khung Phải (Bản đồ)"]];
-    sideSeg.selectedSegmentIndex = self.pickingRightSide ? 1 : 0;
+    UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[
+        @"🎬 Mở Full 1 Màn",
+        @"Khung Trái",
+        @"Khung Phải (Map)"
+    ]];
+    sideSeg.selectedSegmentIndex = (self.pickerTargetSlot >= 0 && self.pickerTargetSlot <= 2) ? self.pickerTargetSlot : 0;
     sideSeg.frame = CGRectMake(10.0, 73.0, cardW - 20.0, 27.0);
     [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
 
     UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 105.0, cardW - 16.0, cardH - 111.0)];
-    NSArray<CAAppEntry *> *apps = [[CAAppLauncher shared] bridgedAppEntries];
+    NSMutableArray<CAAppEntry *> *apps = [NSMutableArray arrayWithArray:[[CAAppLauncher shared] bridgedAppEntries]];
+    // Also surface any newly installed movie/sport app (TorrPlayer, Aces, IPTV, VLC, SenPlayer...) automatically!
+    NSMutableSet<NSString *> *seenBids = [NSMutableSet set];
+    for (CAAppEntry *e in apps) { if (e.bundleID.length) [seenBids addObject:e.bundleID]; }
+    for (CAAppEntry *e in [[CAAppLauncher shared] allAvailableApps]) {
+        if (!e.bundleID.length || [seenBids containsObject:e.bundleID]) continue;
+        NSString *lowName = (e.displayName ?: @"").lowercaseString;
+        if ([CAPrefs isMediaOrCinemaCandidateBundleID:e.bundleID] ||
+            [lowName containsString:@"torr"] ||
+            [lowName containsString:@"ace"] ||
+            [lowName containsString:@"sport"] ||
+            [lowName containsString:@"iptv"]) {
+            [apps addObject:e];
+            [seenBids addObject:e.bundleID];
+        }
+    }
     NSInteger cols = 4;
     CGFloat cellW = floor((cardW - 16.0) / cols);
     CGFloat cellH = 74.0;
@@ -900,6 +1115,7 @@
     NSInteger rows = (NSInteger)((apps.count + cols - 1) / cols);
     listScroll.contentSize = CGSizeMake(cardW - 16.0, rows * cellH + 8.0);
 
+    [card addSubview:cinemaBtn];
     [card addSubview:wazeBtn];
     [card addSubview:gmapsBtn];
     [card addSubview:swapBtn];
@@ -1035,15 +1251,43 @@
     [self toggleManualOnCarKeyboard];
 }
 
+- (void)handleQuickOpenCinemaFromSheet {
+    [self dismissInlinePicker];
+    NSString *target = nil;
+    if (self.mode == CAWorkspaceModeSingleApp && self.activeSingleBundleID.length &&
+        ![CAPrefs isNavigationBundleID:self.activeSingleBundleID]) {
+        target = self.activeSingleBundleID;
+    } else if (self.mode == CAWorkspaceModeSplitScreen && self.leftBundleID.length &&
+               ![CAPrefs isNavigationBundleID:self.leftBundleID]) {
+        target = self.leftBundleID;
+    } else {
+        target = [CAPrefs shared].preferredCinemaBundleID ?: @"com.google.ios.youtube";
+    }
+    [self openCinemaFullscreenWithApp:target];
+}
+
 - (void)handlePickerSideChanged:(UISegmentedControl *)seg {
-    self.pickingRightSide = (seg.selectedSegmentIndex == 1);
+    self.pickerTargetSlot = seg.selectedSegmentIndex;
 }
 
 - (void)handleInlinePickerAppSelected:(UIControl *)sender {
     NSString *bid = sender.accessibilityIdentifier;
-    BOOL toRight = self.pickingRightSide;
+    NSInteger slot = self.pickerTargetSlot;
     [self dismissInlinePicker];
     if (!bid.length) return;
+
+    if (![[CAPrefs shared] isAppBridged:bid]) {
+        [[CAPrefs shared] setApp:bid bridged:YES];
+    }
+
+    // Slot 0: Open ANY chosen app (YouTube, TorrPlayer, Aces, IPTV, Safari...) in 100% Full-Max Cinema Mode!
+    if (slot == 0) {
+        [[CAPrefs shared] selectPreferredCinemaBundleID:bid];
+        [self openCinemaFullscreenWithApp:bid];
+        return;
+    }
+
+    BOOL toRight = (slot == 2);
 
     if (self.mode != CAWorkspaceModeSplitScreen) {
         if (toRight) {

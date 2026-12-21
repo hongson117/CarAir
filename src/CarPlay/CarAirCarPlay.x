@@ -186,35 +186,8 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
-        // Primary content frame source: homeViewController.view (when unscaled) or rootViewController.contentView
-        // so transient 0.9x icon-launch zoom animations on homeVC never shrink CarAir's contentFrame!
-        BOOL gotHomeFrame = NO;
-        DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
-            ? [d rootViewController] : nil;
-        SEL homeVCSel = NSSelectorFromString(@"homeViewController");
-        if (rootVC && [rootVC respondsToSelector:homeVCSel]) {
-            UIViewController *homeVC = ((id (*)(id, SEL))objc_msgSend)(rootVC, homeVCSel);
-            if ([homeVC isKindOfClass:[UIViewController class]] && homeVC.isViewLoaded && homeVC.view) {
-                UIView *hv = homeVC.view;
-                CGRect hf = CGRectZero;
-                if (CGAffineTransformIsIdentity(hv.transform)) {
-                    hf = hv.window ? [hv convertRect:hv.bounds toView:nil] : hv.frame;
-                } else if (hv.superview && hv.window) {
-                    CGRect rawBounds = CGRectMake(hv.center.x - hv.bounds.size.width * 0.5,
-                                                  hv.center.y - hv.bounds.size.height * 0.5,
-                                                  hv.bounds.size.width,
-                                                  hv.bounds.size.height);
-                    hf = [hv.superview convertRect:rawBounds toView:nil];
-                }
-                if (hf.size.width > 100 && hf.size.height > 100) {
-                    contentFrame = hf;
-                    gotHomeFrame = YES;
-                }
-            }
-        }
-
-        // Ensure CarPlay Dock / statusBarInsets are ALWAYS excluded so SpringBoard's UIRootSceneWindow
-        // never blocks backboardd touches to CarPlay.app's Dock buttons!
+        // Primary content frame source: fullBounds minus CarPlay Dock statusBarInsets (100% edge-to-edge height
+        // without homeViewController's 21pt page-dot padding or Split-Dashboard widget inset on VinFast VF8!).
         UIEdgeInsets insets = [d respondsToSelector:@selector(statusBarInsets)]
             ? [d statusBarInsets] : UIEdgeInsetsZero;
         if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
@@ -239,13 +212,30 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
         }
 
         CGRect insetFrame = UIEdgeInsetsInsetRect(fullBounds, insets);
-        if (!gotHomeFrame || CGRectEqualToRect(contentFrame, fullBounds)) {
-            if (insetFrame.size.width > 100 && insetFrame.size.height > 100 &&
-                !CGRectEqualToRect(insetFrame, fullBounds)) {
-                contentFrame = insetFrame;
-            } else if (CGRectEqualToRect(contentFrame, fullBounds)) {
-                // Safe 58pt CarPlay Dock margin if statusBarVC hasn't laid out yet
-                CGFloat dockW = 58.0;
+        if (insetFrame.size.width > 120 && insetFrame.size.height > 120 &&
+            !CGRectEqualToRect(insetFrame, fullBounds)) {
+            contentFrame = insetFrame;
+        } else {
+            BOOL gotHomeFrame = NO;
+            DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
+                ? [d rootViewController] : nil;
+            SEL homeVCSel = NSSelectorFromString(@"homeViewController");
+            if (rootVC && [rootVC respondsToSelector:homeVCSel]) {
+                UIViewController *homeVC = ((id (*)(id, SEL))objc_msgSend)(rootVC, homeVCSel);
+                if ([homeVC isKindOfClass:[UIViewController class]] && homeVC.isViewLoaded && homeVC.view) {
+                    UIView *hv = homeVC.view;
+                    CGRect hf = CGRectZero;
+                    if (CGAffineTransformIsIdentity(hv.transform)) {
+                        hf = hv.window ? [hv convertRect:hv.bounds toView:nil] : hv.frame;
+                    }
+                    if (hf.size.width > fullBounds.size.width * 0.72 && hf.size.height > 100) {
+                        contentFrame = CGRectMake(hf.origin.x, 0.0, hf.size.width, fullBounds.size.height);
+                        gotHomeFrame = YES;
+                    }
+                }
+            }
+            if (!gotHomeFrame) {
+                CGFloat dockW = (fullBounds.size.height < 400.0) ? 45.0 : 58.0;
                 contentFrame = dockRight
                     ? CGRectMake(0, 0, fullBounds.size.width - dockW, fullBounds.size.height)
                     : CGRectMake(dockW, 0, fullBounds.size.width - dockW, fullBounds.size.height);
@@ -1211,7 +1201,7 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.2.1 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.3.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

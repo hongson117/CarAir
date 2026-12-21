@@ -96,8 +96,8 @@ extern char **environ;
     titleLbl.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightHeavy];
     [card addSubview:titleLbl];
 
-    UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v2.2.1 • VF8 Cool";
+    UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 142.0, 20.0)];
+    badgeLbl.text = @"v2.3.0 • VF8 Cinema";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
@@ -111,8 +111,9 @@ extern char **environ;
     subLbl.numberOfLines = 2;
     NSString *leftName = [self friendlyAppNameForBundleID:[CAPrefs shared].leftBundleID];
     NSString *rightName = [self friendlyAppNameForBundleID:[CAPrefs shared].rightBundleID];
-    subLbl.text = [NSString stringWithFormat:@"Chia đôi CarPlay (%@ + %@)\nBản đồ Waze / Google Maps, Bàn phím xe & Bong bóng tốc độ",
-                   leftName, rightName];
+    NSString *cinemaName = [self friendlyAppNameForBundleID:[CAPrefs shared].preferredCinemaBundleID];
+    subLbl.text = [NSString stringWithFormat:@"Chia đôi (%@ + %@) • Full Phim 1 Màn (%@)\nThanh điều khiển xem phim, Bản đồ & Bong bóng đồng bộ",
+                   leftName, rightName, cinemaName];
     subLbl.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
     subLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     [card addSubview:subLbl];
@@ -306,6 +307,16 @@ extern char **environ;
 - (NSString *)rightAppNameString:(__unused PSSpecifier *)specifier {
     [[CAPrefs shared] reload];
     return [self friendlyAppNameForBundleID:[CAPrefs shared].rightBundleID];
+}
+
+- (NSString *)cinemaAppNameString:(__unused PSSpecifier *)specifier {
+    [[CAPrefs shared] reload];
+    return [self friendlyAppNameForBundleID:[CAPrefs shared].preferredCinemaBundleID];
+}
+
+- (void)openCinemaAppPicker {
+    CAAppPickerViewController *vc = [[CAAppPickerViewController alloc] initWithMode:CAPickerModeSingleCinemaApp];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)openBridgedAppsPicker {

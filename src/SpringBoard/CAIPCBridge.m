@@ -10,9 +10,36 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <dlfcn.h>
 #include <CommonCrypto/CommonDigest.h>
 
 NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telemetry.updated";
+NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.telemetry.updated";
+
+@implementation CAMediaTelemetryState
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _bundleID = @"";
+        _isPlaying = NO;
+        _elapsedSec = 0.0;
+        _durationSec = 0.0;
+        _title = @"";
+        _updatedAt = 0.0;
+    }
+    return self;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    CAMediaTelemetryState *c = [[[self class] allocWithZone:zone] init];
+    c.bundleID = self.bundleID;
+    c.isPlaying = self.isPlaying;
+    c.elapsedSec = self.elapsedSec;
+    c.durationSec = self.durationSec;
+    c.title = self.title;
+    c.updatedAt = self.updatedAt;
+    return c;
+}
+@end
 
 @implementation CAWazeTelemetryState
 
@@ -60,6 +87,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
 
 @interface CAIPCBridge ()
 @property (nonatomic, strong, readwrite) CAWazeTelemetryState *latestTelemetry;
+@property (nonatomic, strong, readwrite) CAMediaTelemetryState *latestMediaTelemetry;
 @property (nonatomic, strong) dispatch_queue_t ipcQueue;
 @property (nonatomic, strong) dispatch_source_t udpSource;
 @property (nonatomic, assign) int udpFD;
@@ -94,6 +122,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
     self = [super init];
     if (self) {
         _latestTelemetry = [[CAWazeTelemetryState alloc] init];
+        _latestMediaTelemetry = [[CAMediaTelemetryState alloc] init];
         _ipcQueue = dispatch_queue_create("com.carair.ipc", DISPATCH_QUEUE_SERIAL);
         _udpFD = -1;
         _wsListenFD = -1;
@@ -298,6 +327,11 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         return;
     }
 
+    if ([msg hasPrefix:@"MEDIA_STATE|"]) {
+        [self parseClientMediaTelemetry:[msg substringFromIndex:12]];
+        return;
+    }
+
     if ([msg hasPrefix:@"MEDIA_WAS_PLAYING|"]) {
         NSString *bid = [msg substringFromIndex:18];
         if (bid.length) {
@@ -358,6 +392,63 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
             [[CACarPlayManager shared] handleClientTextInputDidBlurForBundleID:bid];
         });
         return;
+    }
+}
+
+- (void)parseClientMediaTelemetry:(NSString *)body {
+    NSArray<NSString *> *parts = [body componentsSeparatedByString:@"|"];
+    if (parts.count < 2) return;
+    CAMediaTelemetryState *st = [[CAMediaTelemetryState alloc] init];
+    st.bundleID = parts[0] ?: @"";
+    st.updatedAt = [[NSDate date] timeIntervalSince1970];
+    for (NSUInteger i = 1; i < parts.count; i++) {
+        NSString *p = parts[i];
+        if ([p hasPrefix:@"play="]) st.isPlaying = [[p substringFromIndex:5] boolValue];
+        else if ([p hasPrefix:@"el="]) st.elapsedSec = MAX(0.0, [[p substringFromIndex:3] doubleValue]);
+        else if ([p hasPrefix:@"dur="]) st.durationSec = MAX(0.0, [[p substringFromIndex:4] doubleValue]);
+        else if ([p hasPrefix:@"title="]) st.title = [p substringFromIndex:6] ?: @"";
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.latestMediaTelemetry = st;
+        [[NSNotificationCenter defaultCenter] postNotificationName:kCAMediaTelemetryDidUpdateNotification
+                                                            object:self
+                                                          userInfo:@{@"state": st}];
+    });
+}
+
+- (void)sendMediaCommand:(NSString *)cmd toBundleID:(NSString *)bundleID {
+    if (!cmd.length) return;
+    if (bundleID.length) {
+        [self sendKeyboardCommand:cmd toBundleID:bundleID];
+    }
+    // System MediaRemote fallback for NowPlaying commands & lock-screen elapsed scrubbing (YouTube HAMPlayer / HLS)
+    static Boolean (*sMRSendCmd)(unsigned int, CFDictionaryRef) = NULL;
+    static void (*sMRSetElapsed)(double) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        sMRSendCmd = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
+        sMRSetElapsed = (void (*)(double))dlsym(RTLD_DEFAULT, "MRMediaRemoteSetElapsedTime");
+    });
+
+    if ([cmd isEqualToString:@"MC_TOGGLE"] && sMRSendCmd) {
+        // Only fire MediaRemote toggle if client has not registered an in-process port yet
+        if (!bundleID.length || !self.clientKeyboardPorts[bundleID]) {
+            sMRSendCmd(2 /* kMRTogglePlayPause */, NULL);
+        }
+    } else if ([cmd isEqualToString:@"MC_NEXT"] && sMRSendCmd) {
+        if (!bundleID.length || !self.clientKeyboardPorts[bundleID]) {
+            sMRSendCmd(4 /* kMRNextTrack */, NULL);
+        }
+    } else if ([cmd isEqualToString:@"MC_PREV"] && sMRSendCmd) {
+        if (!bundleID.length || !self.clientKeyboardPorts[bundleID]) {
+            sMRSendCmd(5 /* kMRPreviousTrack */, NULL);
+        }
+    } else if ([cmd hasPrefix:@"MC_SEEK|"] && sMRSetElapsed) {
+        double sec = [[cmd substringFromIndex:8] doubleValue];
+        if (sec >= 0.0) {
+            sMRSetElapsed(sec);
+        }
     }
 }
 

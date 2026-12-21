@@ -16,6 +16,8 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 - (void)splitWorkspaceDidRequestMinimizeToCarHome:(CASplitWorkspaceViewController *)workspace;
 @end
 
+@class CACinemaControlBarView;
+
 @interface CASplitWorkspaceViewController : UIViewController
 
 @property (nonatomic, weak) id<CASplitWorkspaceDelegate> delegate;
@@ -26,11 +28,17 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 @property (nonatomic, copy, readonly) NSString *rightBundleID;
 @property (nonatomic, assign, readonly) CGFloat splitRatio;
 @property (nonatomic, assign, readonly, getter=isOnCarKeyboardVisible) BOOL onCarKeyboardVisible;
+@property (nonatomic, assign, readonly, getter=isCinemaFullscreenActive) BOOL cinemaFullscreenActive;
+@property (nonatomic, assign, readonly) NSInteger cinemaZoomMode;
+@property (nonatomic, strong, readonly) CACinemaControlBarView *cinemaControlBar;
 
 - (NSString *)preferredMapBundleID;
 - (void)selectAndApplyPreferredMapBundleID:(NSString *)mapBundleID;
 - (void)showHomeGrid;
 - (void)openSingleApp:(NSString *)bundleID;
+- (void)openCinemaFullscreenWithApp:(NSString *)bundleID;
+- (void)setCinemaFullscreenActive:(BOOL)active animated:(BOOL)animated;
+- (void)cycleCinemaZoomMode;
 - (void)openSplitScreenWithLeft:(NSString *)leftBundleID right:(NSString *)rightBundleID;
 - (void)focusOrSplitWithPreferredMapApp;
 - (void)focusOrSplitWithWazeApp;

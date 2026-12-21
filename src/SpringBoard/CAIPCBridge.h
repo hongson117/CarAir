@@ -3,6 +3,16 @@
 #import <CoreLocation/CoreLocation.h>
 
 extern NSString * const kCAWazeTelemetryDidUpdateNotification;
+extern NSString * const kCAMediaTelemetryDidUpdateNotification;
+
+@interface CAMediaTelemetryState : NSObject <NSCopying>
+@property (nonatomic, copy) NSString *bundleID;
+@property (nonatomic, assign) BOOL isPlaying;
+@property (nonatomic, assign) double elapsedSec;
+@property (nonatomic, assign) double durationSec;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) NSTimeInterval updatedAt;
+@end
 
 @interface CAWazeTelemetryState : NSObject <NSCopying>
 @property (nonatomic, assign) NSInteger speedKmh;        // >= 0
@@ -24,12 +34,14 @@ extern NSString * const kCAWazeTelemetryDidUpdateNotification;
 @interface CAIPCBridge : NSObject <CLLocationManagerDelegate>
 
 @property (nonatomic, strong, readonly) CAWazeTelemetryState *latestTelemetry;
+@property (nonatomic, strong, readonly) CAMediaTelemetryState *latestMediaTelemetry;
 
 + (instancetype)shared;
 - (void)start;
 - (void)syncActiveMapBundleID:(NSString *)mapBundleID;
 - (void)setGPSFallbackActive:(BOOL)active;
 - (void)sendKeyboardCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
+- (void)sendMediaCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)ingestSimulatedSpeed:(NSInteger)speedKmh
                        limit:(NSInteger)limitKmh
                         turn:(NSString *)turn

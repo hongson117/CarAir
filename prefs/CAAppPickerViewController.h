@@ -4,7 +4,8 @@
 typedef NS_ENUM(NSInteger, CAPickerMode) {
     CAPickerModeMultiBridgedApps = 0,
     CAPickerModeSingleLeftApp = 1,
-    CAPickerModeSingleRightApp = 2
+    CAPickerModeSingleRightApp = 2,
+    CAPickerModeSingleCinemaApp = 3
 };
 
 @interface CAAppPickerViewController : UITableViewController
@@ -18,4 +19,7 @@ typedef NS_ENUM(NSInteger, CAPickerMode) {
 @end
 
 @interface CARightAppPickerController : CAAppPickerViewController
+@end
+
+@interface CACinemaAppPickerController : CAAppPickerViewController
 @end
