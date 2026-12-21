@@ -224,6 +224,18 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)handlePrefsChanged {
+    NSString *prefMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+    [[CAIPCBridge shared] syncActiveMapBundleID:prefMap];
+    if (![CAPrefs shared].wazeKeepAliveBackground) {
+        NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps", @"com.apple.Maps"];
+        for (NSString *otherMap in knownMaps) {
+            BOOL visibleNow = (self.overlayVisible && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:otherMap]);
+            if (![otherMap isEqualToString:prefMap] && !visibleNow &&
+                [[CAAppLauncher shared] isProcessRunningForBundleID:otherMap]) {
+                [[CAAppLauncher shared] closeAppCompletely:otherMap];
+            }
+        }
+    }
     [self syncCarRootWindowVisibility];
     if (self.carWazeBubble && !self.carWazeBubble.hidden) {
         [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];

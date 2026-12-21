@@ -244,9 +244,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Bong Bóng Nổi Tốc Độ &amp; Tối Ưu Nhiệt Độ</string>
+			<string>Bong Bóng Nổi Tự Tắt/Mở Theo Bản Đồ</string>
 			<key>footerText</key>
-			<string>Mặc định mở 1 cửa (ví dụ xem YouTube toàn màn) sẽ hiện bong bóng tốc độ siêu nhẹ; khi mở 2 cửa Chia đôi sẽ tự động ẩn bong bóng vì bản đồ đã hiển thị sẵn. Bạn cũng có thể bật/tắt bong bóng hoặc tắt hẳn Waze/Google Maps ngay trên màn xe bằng cách nhấn giữ nút ◫.</string>
+			<string>Chế độ mặc định "Tự tắt/mở (1 cửa)": mở 1 cửa (như xem YouTube) tự động hiện bong bóng, mở 2 cửa Chia đôi tự động ẩn bong bóng. Bong bóng mặc định đi theo đúng bản đồ bạn đang mở (mở Google Maps sẽ là bong bóng Google Maps &amp; tắt sạch Waze; mở Waze sẽ là bong bóng Waze &amp; tắt sạch Google Maps) để thống nhất giao diện và giữ máy luôn mát, nhẹ.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -260,7 +260,7 @@
 			<key>validTitles</key>
 			<array>
 				<string>Tắt hẳn</string>
-				<string>Tự động (1 cửa)</string>
+				<string>Tự tắt/mở (1 cửa)</string>
 				<string>Luôn hiện</string>
 			</array>
 			<key>validValues</key>

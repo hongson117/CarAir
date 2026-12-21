@@ -763,7 +763,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                                                             workspaceMode:(ws ? (NSInteger)ws.mode : 0)
                                                            singleBundleID:(ws ? ws.activeSingleBundleID : nil)];
         statusDict = @{
-            @"version" : @"2.2.0",
+            @"version" : @"2.2.1",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),

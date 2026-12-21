@@ -1211,7 +1211,7 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.2.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.2.1 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

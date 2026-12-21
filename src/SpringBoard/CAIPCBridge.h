@@ -17,6 +17,7 @@ extern NSString * const kCAWazeTelemetryDidUpdateNotification;
 @property (nonatomic, assign) NSInteger alertDistanceM;  // -1 if none
 @property (nonatomic, copy) NSString *etaText;
 @property (nonatomic, copy) NSString *sourceTag;         // "waze", "hlp", "gps", "demo"
+@property (nonatomic, copy) NSString *mapBundleID;       // Active map owner ("com.waze.iphone", "com.google.Maps", etc.)
 @property (nonatomic, assign) NSTimeInterval updatedAt;
 @end
 
@@ -26,6 +27,7 @@ extern NSString * const kCAWazeTelemetryDidUpdateNotification;
 
 + (instancetype)shared;
 - (void)start;
+- (void)syncActiveMapBundleID:(NSString *)mapBundleID;
 - (void)setGPSFallbackActive:(BOOL)active;
 - (void)sendKeyboardCommand:(NSString *)cmd toBundleID:(NSString *)bundleID;
 - (void)ingestSimulatedSpeed:(NSInteger)speedKmh

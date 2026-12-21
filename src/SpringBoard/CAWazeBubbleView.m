@@ -1,5 +1,6 @@
 #import "CAWazeBubbleView.h"
 #import <QuartzCore/QuartzCore.h>
+#import "CAAppLauncher.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
 
@@ -7,7 +8,11 @@
 // Lightweight solid/semi-opaque GPU card — ZERO UIVisualEffectView / CABackdropLayer / dynamic shadow passes!
 @property (nonatomic, strong) UIView *cardView;
 
-// Traffic Speed-Limit Sign (Red Ring + White Disk + Black Bold Number)
+// Map App Icon Badge (Google Maps / Waze / Apple Maps / Vietmap)
+@property (nonatomic, strong) UIImageView *mapIconView;
+@property (nonatomic, copy) NSString *cachedIconBundleID;
+
+// Traffic Speed-Limit Sign (Shown for Waze when road speed limit > 0)
 @property (nonatomic, strong) UIView *limitSignOuter;
 @property (nonatomic, strong) UIView *limitSignInner;
 @property (nonatomic, strong) UILabel *limitLabel;
@@ -29,6 +34,7 @@
 @property (nonatomic, assign) NSTimeInterval lastTelemetryRenderAt;
 @property (nonatomic, assign) NSInteger lastRenderedStyle;
 @property (nonatomic, assign) BOOL lastRenderedExtra;
+@property (nonatomic, copy) NSString *lastRenderedMapBid;
 @property (nonatomic, assign) CGPoint panGrabPointInWindow;
 @end
 
@@ -70,11 +76,39 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (NSString *)resolvedActiveMapBundleID {
+    NSString *prefMap = [CAPrefs shared].preferredMapBundleID;
+    if (prefMap.length) return prefMap;
+    return @"com.waze.iphone";
+}
+
+- (NSString *)shortBrandTagForMapBundleID:(NSString *)mapBid {
+    if ([mapBid isEqualToString:@"com.google.Maps"]) return @"G.MAPS";
+    if ([mapBid isEqualToString:@"com.waze.iphone"]) return @"WAZE";
+    if ([mapBid isEqualToString:@"com.apple.Maps"]) return @"MAPS";
+    NSString *name = [[[CAAppLauncher shared] displayNameForBundleID:mapBid] uppercaseString] ?: @"MAP";
+    if (name.length > 7) name = [name substringToIndex:7];
+    return name;
+}
+
+- (void)ensureMapIconForBundleID:(NSString *)mapBid {
+    if (!mapBid.length) return;
+    if ([self.cachedIconBundleID isEqualToString:mapBid] && self.mapIconView.image != nil) {
+        return;
+    }
+    UIImage *ic = [[CAAppLauncher shared] iconForBundleID:mapBid];
+    if (ic) {
+        self.mapIconView.image = ic;
+        self.cachedIconBundleID = mapBid;
+    }
+}
+
 - (void)setSuppressedByWorkspaceMode:(BOOL)suppressedByWorkspaceMode {
     if (_suppressedByWorkspaceMode == suppressedByWorkspaceMode) return;
     _suppressedByWorkspaceMode = suppressedByWorkspaceMode;
     [self refreshAppearanceAndPositionInSuperviewAnimated:NO];
-    if (!suppressedByWorkspaceMode && !self.hidden && self.needsDeferredTelemetryRender) {
+    if (!suppressedByWorkspaceMode && !self.hidden) {
+        self.needsDeferredTelemetryRender = YES;
         [self applyTelemetry:(self.currentState ?: [CAIPCBridge shared].latestTelemetry)];
     }
 }
@@ -88,23 +122,33 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
         _cardView.layer.cornerCurve = kCACornerCurveContinuous;
     }
     _cardView.clipsToBounds = YES;
-    _cardView.layer.borderWidth = 1.3;
-    _cardView.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.62 alpha:0.58].CGColor;
+    _cardView.layer.borderWidth = 1.4;
+    _cardView.layer.borderColor = [UIColor colorWithRed:0.20 green:0.84 blue:0.98 alpha:0.72].CGColor;
     [self addSubview:_cardView];
 
-    // Authentic Vietnam / European Red-Ring Speed Limit Sign (zero dynamic shadow pass)
-    _limitSignOuter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 38, 38)];
-    _limitSignOuter.backgroundColor = [UIColor colorWithRed:0.91 green:0.14 blue:0.13 alpha:1.0];
-    _limitSignOuter.layer.cornerRadius = 19.0;
+    // Active Map App Icon Badge (Google Maps / Waze / Apple Maps)
+    _mapIconView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 36, 36)];
+    _mapIconView.contentMode = UIViewContentModeScaleAspectFill;
+    _mapIconView.clipsToBounds = YES;
+    _mapIconView.layer.cornerRadius = 18.0;
+    _mapIconView.layer.borderWidth = 1.0;
+    _mapIconView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+    [_cardView addSubview:_mapIconView];
 
-    _limitSignInner = [[UIView alloc] initWithFrame:CGRectMake(4.2, 4.2, 29.6, 29.6)];
+    // Red-Ring Speed Limit Sign (Used when Waze reports a road speed limit > 0)
+    _limitSignOuter = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 36, 36)];
+    _limitSignOuter.backgroundColor = [UIColor colorWithRed:0.91 green:0.14 blue:0.13 alpha:1.0];
+    _limitSignOuter.layer.cornerRadius = 18.0;
+    _limitSignOuter.hidden = YES;
+
+    _limitSignInner = [[UIView alloc] initWithFrame:CGRectMake(4.0, 4.0, 28.0, 28.0)];
     _limitSignInner.backgroundColor = [UIColor whiteColor];
-    _limitSignInner.layer.cornerRadius = 14.8;
+    _limitSignInner.layer.cornerRadius = 14.0;
     [_limitSignOuter addSubview:_limitSignInner];
 
     _limitLabel = [[UILabel alloc] initWithFrame:_limitSignInner.bounds];
     _limitLabel.textColor = [UIColor colorWithWhite:0.06 alpha:1.0];
-    _limitLabel.font = [UIFont monospacedDigitSystemFontOfSize:14.5 weight:UIFontWeightBlack];
+    _limitLabel.font = [UIFont monospacedDigitSystemFontOfSize:14.0 weight:UIFontWeightBlack];
     _limitLabel.textAlignment = NSTextAlignmentCenter;
     _limitLabel.adjustsFontSizeToFitWidth = YES;
     _limitLabel.minimumScaleFactor = 0.7;
@@ -112,16 +156,16 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     [_limitSignInner addSubview:_limitLabel];
     [_cardView addSubview:_limitSignOuter];
 
-    // Speed Digits + Unit + Live Indicator Dot
+    // Speed Digits + Map Brand Unit + Live Indicator Dot
     _speedValueLabel = [[UILabel alloc] init];
     _speedValueLabel.textColor = [UIColor whiteColor];
-    _speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:24.0 weight:UIFontWeightHeavy];
+    _speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:23.0 weight:UIFontWeightHeavy];
     _speedValueLabel.textAlignment = NSTextAlignmentCenter;
     _speedValueLabel.text = @"0";
     [_cardView addSubview:_speedValueLabel];
 
     _speedUnitLabel = [[UILabel alloc] init];
-    _speedUnitLabel.textColor = [UIColor colorWithRed:0.45 green:0.95 blue:0.75 alpha:0.95];
+    _speedUnitLabel.textColor = [UIColor colorWithRed:0.42 green:0.88 blue:1.0 alpha:0.96];
     _speedUnitLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightBold];
     _speedUnitLabel.textAlignment = NSTextAlignmentCenter;
     _speedUnitLabel.text = @"km/h • WAZE";
@@ -175,9 +219,10 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
 }
 
 - (void)handlePrefsNotification {
+    self.needsDeferredTelemetryRender = YES;
     [self refreshAppearanceAndPositionInSuperviewAnimated:NO];
-    if (!self.hidden && !self.suppressedByWorkspaceMode && self.needsDeferredTelemetryRender) {
-        [self applyTelemetry:(self.currentState ?: [CAIPCBridge shared].latestTelemetry)];
+    if (!self.hidden && !self.suppressedByWorkspaceMode) {
+        [self applyTelemetry:[CAIPCBridge shared].latestTelemetry];
     }
 }
 
@@ -192,6 +237,11 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
 
 - (BOOL)hasActiveNavOrAlertSection {
     if (!self.currentState) return NO;
+    NSString *activeMap = [self resolvedActiveMapBundleID];
+    // Only display Waze turn/camera section if the telemetry actually belongs to the currently active map!
+    if (self.currentState.mapBundleID.length && ![self.currentState.mapBundleID isEqualToString:activeMap]) {
+        return NO;
+    }
     if (self.currentState.alertTitle.length > 0) return YES;
     if (self.currentState.isNavigating && (self.currentState.turnSymbol.length > 0 || self.currentState.turnDistanceM >= 0)) return YES;
     if (self.currentState.streetName.length > 0) return YES;
@@ -204,7 +254,58 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     if (vertical) {
         return CGSizeMake(54.0, hasExtra ? 118.0 : 96.0);
     } else {
-        return CGSizeMake(hasExtra ? 224.0 : 132.0, 48.0);
+        return CGSizeMake(hasExtra ? 226.0 : 136.0, 48.0);
+    }
+}
+
+- (void)applyMapBrandThemeForMapBundleID:(NSString *)activeMapBid
+                                   limit:(NSInteger)lim
+                               overspeed:(BOOL)over {
+    [self ensureMapIconForBundleID:activeMapBid];
+    BOOL isWaze = [activeMapBid isEqualToString:@"com.waze.iphone"] || [activeMapBid.lowercaseString containsString:@"waze"];
+    BOOL isGMaps = [activeMapBid isEqualToString:@"com.google.Maps"];
+
+    // Show Red Speed-Limit Ring ONLY when Waze is the active map AND a real speed limit (> 0) is active;
+    // otherwise show the active map's authentic app icon (Google Maps icon for Google Maps, Waze icon for Waze)!
+    BOOL showLimitRing = (isWaze && lim > 0);
+    self.limitSignOuter.hidden = !showLimitRing;
+    self.mapIconView.hidden = showLimitRing;
+    if (showLimitRing) {
+        CASetLabelTextIfChanged(self.limitLabel, [NSString stringWithFormat:@"%ld", (long)lim]);
+    }
+
+    if (over && showLimitRing) {
+        self.speedValueLabel.textColor = [UIColor colorWithRed:1.0 green:0.34 blue:0.34 alpha:1.0];
+        self.cardView.layer.borderColor = [UIColor colorWithRed:1.0 green:0.24 blue:0.22 alpha:0.96].CGColor;
+        self.cardView.layer.borderWidth = 2.0;
+        self.cardView.backgroundColor = [UIColor colorWithRed:0.28 green:0.05 blue:0.06 alpha:0.95];
+    } else if (isGMaps) {
+        // Unified Google Maps Theme (Google Royal Blue border + Google Green live dot)
+        self.speedValueLabel.textColor = [UIColor whiteColor];
+        self.cardView.layer.borderColor = [UIColor colorWithRed:0.26 green:0.52 blue:0.96 alpha:0.84].CGColor;
+        self.cardView.layer.borderWidth = 1.4;
+        self.cardView.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.15 alpha:0.94];
+        self.speedUnitLabel.textColor = [UIColor colorWithRed:0.50 green:0.76 blue:1.0 alpha:0.98];
+        self.liveDot.backgroundColor = [UIColor colorWithRed:0.20 green:0.82 blue:0.42 alpha:1.0];
+    } else if (isWaze) {
+        // Unified Waze Theme (Waze Cyan-Aqua border + Waze Neon Green/Cyan live dot)
+        self.speedValueLabel.textColor = [UIColor whiteColor];
+        self.cardView.layer.borderColor = [UIColor colorWithRed:0.20 green:0.82 blue:0.98 alpha:0.76].CGColor;
+        self.cardView.layer.borderWidth = 1.4;
+        self.cardView.backgroundColor = [UIColor colorWithRed:0.05 green:0.09 blue:0.13 alpha:0.94];
+        self.speedUnitLabel.textColor = [UIColor colorWithRed:0.42 green:0.90 blue:1.0 alpha:0.98];
+        BOOL wazeHookLive = ([self.currentState.sourceTag hasPrefix:@"waze"] || [self.currentState.sourceTag isEqualToString:@"hlp"]);
+        self.liveDot.backgroundColor = wazeHookLive
+            ? [UIColor colorWithRed:0.20 green:0.96 blue:0.55 alpha:1.0]
+            : [UIColor colorWithRed:0.25 green:0.82 blue:1.0 alpha:0.90];
+    } else {
+        // Apple Maps / Vietmap / Other Navigation App Theme
+        self.speedValueLabel.textColor = [UIColor whiteColor];
+        self.cardView.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.62 alpha:0.72].CGColor;
+        self.cardView.layer.borderWidth = 1.4;
+        self.cardView.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.13 alpha:0.94];
+        self.speedUnitLabel.textColor = [UIColor colorWithRed:0.45 green:0.95 blue:0.75 alpha:0.95];
+        self.liveDot.backgroundColor = [UIColor colorWithRed:0.20 green:0.95 blue:0.55 alpha:1.0];
     }
 }
 
@@ -218,12 +319,18 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
         return;
     }
 
+    NSString *activeMapBid = [self resolvedActiveMapBundleID];
+    BOOL mapChanged = ![activeMapBid isEqualToString:(self.lastRenderedMapBid ?: @"")];
+    BOOL stateMatchesMap = (!incoming.mapBundleID.length || [incoming.mapBundleID isEqualToString:activeMapBid]);
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSInteger spd = MAX(0, incoming.speedKmh);
-    NSInteger lim = incoming.speedLimitKmh;
+    NSInteger lim = stateMatchesMap ? incoming.speedLimitKmh : 0;
     BOOL over = (lim > 0 && spd > lim);
-    BOOL urgentChange = (over != self.isOverspeed) ||
-                        (incoming.alertTitle.length > 0 && ![incoming.alertTitle isEqualToString:(self.currentState.alertTitle ?: @"")]);
+    BOOL urgentChange = mapChanged ||
+                        (over != self.isOverspeed) ||
+                        (stateMatchesMap && incoming.alertTitle.length > 0 &&
+                         ![incoming.alertTitle isEqualToString:(self.currentState.alertTitle ?: @"")]);
 
     if (!urgentChange && !self.needsDeferredTelemetryRender && (now - self.lastTelemetryRenderAt) < 0.45) {
         self.currentState = incoming;
@@ -234,72 +341,47 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     self.currentState = incoming;
     self.needsDeferredTelemetryRender = NO;
     self.lastTelemetryRenderAt = now;
-
-    BOOL overChanged = (self.isOverspeed != over);
     self.isOverspeed = over;
+    self.lastRenderedMapBid = activeMapBid;
 
     CASetLabelTextIfChanged(self.speedValueLabel, [NSString stringWithFormat:@"%ld", (long)spd]);
-    if (lim > 0) {
-        CASetLabelTextIfChanged(self.limitLabel, [NSString stringWithFormat:@"%ld", (long)lim]);
-        self.limitSignOuter.alpha = 1.0;
-    } else {
-        CASetLabelTextIfChanged(self.limitLabel, @"--");
-        self.limitSignOuter.alpha = 0.84;
-    }
+    [self applyMapBrandThemeForMapBundleID:activeMapBid limit:lim overspeed:over];
 
-    if (overChanged || self.lastRenderedStyle < 0) {
-        if (over) {
-            self.speedValueLabel.textColor = [UIColor colorWithRed:1.0 green:0.34 blue:0.34 alpha:1.0];
-            self.cardView.layer.borderColor = [UIColor colorWithRed:1.0 green:0.24 blue:0.22 alpha:0.95].CGColor;
-            self.cardView.layer.borderWidth = 2.0;
-            self.cardView.backgroundColor = [UIColor colorWithRed:0.28 green:0.05 blue:0.06 alpha:0.95];
-        } else {
-            self.speedValueLabel.textColor = [UIColor whiteColor];
-            self.cardView.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.62 alpha:0.58].CGColor;
-            self.cardView.layer.borderWidth = 1.3;
-            self.cardView.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.13 alpha:0.94];
+    BOOL nowExtra = [self hasActiveNavOrAlertSection];
+    if (nowExtra) {
+        NSString *mapName = [[CAAppLauncher shared] displayNameForBundleID:activeMapBid];
+        if (self.currentState.alertTitle.length > 0) {
+            if ([self.currentState.alertIconType isEqualToString:@"camera"]) {
+                CASetLabelTextIfChanged(self.navSymbolLabel, @"◉");
+                self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.35 alpha:1.0];
+            } else if ([self.currentState.alertIconType isEqualToString:@"police"]) {
+                CASetLabelTextIfChanged(self.navSymbolLabel, @"★");
+                self.navSymbolLabel.textColor = [UIColor colorWithRed:0.38 green:0.72 blue:1.0 alpha:1.0];
+            } else {
+                CASetLabelTextIfChanged(self.navSymbolLabel, @"▲");
+                self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.25 alpha:1.0];
+            }
+            NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.alertDistanceM];
+            CASetLabelTextIfChanged(self.navDetailLabel, distTxt.length ? distTxt : @"Chú ý");
+            CASetLabelTextIfChanged(self.navSubLabel, self.currentState.alertTitle);
+        } else if (self.currentState.isNavigating || self.currentState.turnSymbol.length > 0) {
+            CASetLabelTextIfChanged(self.navSymbolLabel, self.currentState.turnSymbol.length ? self.currentState.turnSymbol : @"↑");
+            self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.82 alpha:1.0];
+            NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.turnDistanceM];
+            CASetLabelTextIfChanged(self.navDetailLabel, distTxt.length ? distTxt : @"Đang dẫn");
+            CASetLabelTextIfChanged(self.navSubLabel, self.currentState.streetName.length ? self.currentState.streetName : mapName);
+        } else if (self.currentState.streetName.length > 0) {
+            CASetLabelTextIfChanged(self.navSymbolLabel, @"➤");
+            self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.75 alpha:1.0];
+            CASetLabelTextIfChanged(self.navDetailLabel, mapName);
+            CASetLabelTextIfChanged(self.navSubLabel, self.currentState.streetName);
         }
-    }
-
-    BOOL isLive = ([self.currentState.sourceTag hasPrefix:@"waze"] ||
-                   [self.currentState.sourceTag isEqualToString:@"hlp"] ||
-                   [self.currentState.sourceTag isEqualToString:@"demo"]);
-    self.liveDot.backgroundColor = isLive
-        ? [UIColor colorWithRed:0.20 green:0.96 blue:0.55 alpha:1.0]
-        : [UIColor colorWithRed:0.35 green:0.75 blue:1.0 alpha:0.85];
-
-    if (self.currentState.alertTitle.length > 0) {
-        if ([self.currentState.alertIconType isEqualToString:@"camera"]) {
-            CASetLabelTextIfChanged(self.navSymbolLabel, @"◉");
-            self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.35 alpha:1.0];
-        } else if ([self.currentState.alertIconType isEqualToString:@"police"]) {
-            CASetLabelTextIfChanged(self.navSymbolLabel, @"★");
-            self.navSymbolLabel.textColor = [UIColor colorWithRed:0.38 green:0.72 blue:1.0 alpha:1.0];
-        } else {
-            CASetLabelTextIfChanged(self.navSymbolLabel, @"▲");
-            self.navSymbolLabel.textColor = [UIColor colorWithRed:1.0 green:0.80 blue:0.25 alpha:1.0];
-        }
-        NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.alertDistanceM];
-        CASetLabelTextIfChanged(self.navDetailLabel, distTxt.length ? distTxt : @"Chú ý");
-        CASetLabelTextIfChanged(self.navSubLabel, self.currentState.alertTitle);
-    } else if (self.currentState.isNavigating || self.currentState.turnSymbol.length > 0) {
-        CASetLabelTextIfChanged(self.navSymbolLabel, self.currentState.turnSymbol.length ? self.currentState.turnSymbol : @"↑");
-        self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.82 alpha:1.0];
-        NSString *distTxt = [CAWazeBubbleView formatDistanceMeters:self.currentState.turnDistanceM];
-        CASetLabelTextIfChanged(self.navDetailLabel, distTxt.length ? distTxt : @"Đang dẫn");
-        CASetLabelTextIfChanged(self.navSubLabel, self.currentState.streetName.length ? self.currentState.streetName : @"Bản đồ");
-    } else if (self.currentState.streetName.length > 0) {
-        CASetLabelTextIfChanged(self.navSymbolLabel, @"➤");
-        self.navSymbolLabel.textColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.75 alpha:1.0];
-        CASetLabelTextIfChanged(self.navDetailLabel, @"Đường");
-        CASetLabelTextIfChanged(self.navSubLabel, self.currentState.streetName);
     }
 
     NSInteger curStyle = [CAPrefs shared].wazeBubbleStyle;
-    BOOL nowExtra = [self hasActiveNavOrAlertSection];
     if (prevExtra != nowExtra) {
         [self refreshAppearanceAndPositionInSuperviewAnimated:NO];
-    } else if (curStyle != self.lastRenderedStyle || nowExtra != self.lastRenderedExtra) {
+    } else if (mapChanged || curStyle != self.lastRenderedStyle || nowExtra != self.lastRenderedExtra) {
         [self setNeedsLayout];
     }
 }
@@ -310,6 +392,10 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     NSInteger style = [CAPrefs shared].wazeBubbleStyle;
     BOOL vertical = (style == 1);
     BOOL hasExtra = [self hasActiveNavOrAlertSection];
+    NSString *activeMapBid = [self resolvedActiveMapBundleID];
+    NSString *mapShort = [self shortBrandTagForMapBundleID:activeMapBid];
+    [self ensureMapIconForBundleID:activeMapBid];
+
     self.lastRenderedStyle = style;
     self.lastRenderedExtra = hasExtra;
 
@@ -317,7 +403,10 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     self.cardView.layer.cornerRadius = vertical ? 20.0 : (b.size.height * 0.5);
 
     if (vertical) {
-        self.limitSignOuter.frame = CGRectMake((b.size.width - 34.0) * 0.5, 5.0, 34.0, 34.0);
+        CGRect badgeFrame = CGRectMake((b.size.width - 34.0) * 0.5, 5.0, 34.0, 34.0);
+        self.mapIconView.frame = badgeFrame;
+        self.mapIconView.layer.cornerRadius = 17.0;
+        self.limitSignOuter.frame = badgeFrame;
         self.limitSignOuter.layer.cornerRadius = 17.0;
         self.limitSignInner.frame = CGRectMake(3.8, 3.8, 26.4, 26.4);
         self.limitSignInner.layer.cornerRadius = 13.2;
@@ -326,7 +415,7 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
         self.liveDot.frame = CGRectMake(b.size.width - 11.0, 6.0, 5.5, 5.5);
         self.speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:20.5 weight:UIFontWeightHeavy];
         self.speedValueLabel.frame = CGRectMake(2.0, 41.0, b.size.width - 4.0, 23.0);
-        CASetLabelTextIfChanged(self.speedUnitLabel, @"km/h");
+        CASetLabelTextIfChanged(self.speedUnitLabel, mapShort);
         self.speedUnitLabel.frame = CGRectMake(2.0, 63.0, b.size.width - 4.0, 12.0);
 
         self.navDivider.hidden = !hasExtra;
@@ -343,25 +432,20 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
             self.navDetailLabel.frame = CGRectMake(2.0, 97.0, b.size.width - 4.0, 14.0);
         }
     } else {
-        self.limitSignOuter.frame = CGRectMake(6.0, (b.size.height - 36.0) * 0.5, 36.0, 36.0);
+        CGRect badgeFrame = CGRectMake(6.0, (b.size.height - 36.0) * 0.5, 36.0, 36.0);
+        self.mapIconView.frame = badgeFrame;
+        self.mapIconView.layer.cornerRadius = 18.0;
+        self.limitSignOuter.frame = badgeFrame;
         self.limitSignOuter.layer.cornerRadius = 18.0;
         self.limitSignInner.frame = CGRectMake(4.0, 4.0, 28.0, 28.0);
         self.limitSignInner.layer.cornerRadius = 14.0;
         self.limitLabel.frame = self.limitSignInner.bounds;
 
         self.speedValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:23.0 weight:UIFontWeightHeavy];
-        self.speedValueLabel.frame = CGRectMake(46.0, 3.0, 68.0, 26.0);
-        NSString *prefMap = [CAPrefs shared].preferredMapBundleID ?: @"";
-        NSString *mapShort = @"GPS";
-        if ([self.currentState.sourceTag hasPrefix:@"waze"] || [self.currentState.sourceTag isEqualToString:@"hlp"] ||
-            [prefMap isEqualToString:@"com.waze.iphone"]) {
-            mapShort = @"WAZE";
-        } else if ([prefMap isEqualToString:@"com.google.Maps"]) {
-            mapShort = @"GMAPS";
-        }
+        self.speedValueLabel.frame = CGRectMake(46.0, 3.0, 72.0, 26.0);
         CASetLabelTextIfChanged(self.speedUnitLabel, [NSString stringWithFormat:@"km/h • %@", mapShort]);
-        self.speedUnitLabel.frame = CGRectMake(45.0, 29.0, 74.0, 13.0);
-        self.liveDot.frame = CGRectMake(114.0, 8.0, 6.0, 6.0);
+        self.speedUnitLabel.frame = CGRectMake(44.0, 29.0, 82.0, 13.0);
+        self.liveDot.frame = CGRectMake(120.0, 8.0, 6.0, 6.0);
 
         self.navDivider.hidden = !hasExtra;
         self.navSymbolLabel.hidden = !hasExtra;
@@ -369,13 +453,13 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
         self.navSubLabel.hidden = !hasExtra;
 
         if (hasExtra) {
-            self.navDivider.frame = CGRectMake(124.0, 9.0, 1.0, b.size.height - 18.0);
+            self.navDivider.frame = CGRectMake(130.0, 9.0, 1.0, b.size.height - 18.0);
             self.navSymbolLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBlack];
-            self.navSymbolLabel.frame = CGRectMake(128.0, 5.0, 24.0, 23.0);
+            self.navSymbolLabel.frame = CGRectMake(134.0, 5.0, 24.0, 23.0);
             self.navDetailLabel.textAlignment = NSTextAlignmentLeft;
             self.navDetailLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightBold];
-            self.navDetailLabel.frame = CGRectMake(153.0, 6.0, b.size.width - 161.0, 17.0);
-            self.navSubLabel.frame = CGRectMake(130.0, 26.0, b.size.width - 138.0, 15.0);
+            self.navDetailLabel.frame = CGRectMake(159.0, 6.0, b.size.width - 167.0, 17.0);
+            self.navSubLabel.frame = CGRectMake(136.0, 26.0, b.size.width - 144.0, 15.0);
         }
     }
 }
@@ -460,7 +544,7 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
     [self.superview bringSubviewToFront:self];
 }
 
-#pragma mark - Interactive Gestures (Zero-IPC-Storm Drag Save, Double-Tap Layout Morph, Single-Tap Open Split Map)
+#pragma mark - Interactive Gestures (Zero-IPC-Storm Drag Save, Double-Tap Layout Morph, Single-Tap Open Active Map)
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     if (self.hostTightWindow) {
@@ -534,7 +618,7 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
 }
 
 - (void)handleSingleTap {
-    CALogInfo(@"BUBBLE", @"Single-tapped Floating Bubble -> opening Split-Screen Map");
+    CALogInfo(@"BUBBLE", @"Single-tapped Unified Bubble -> opening Split-Screen with %@", [self resolvedActiveMapBundleID]);
     if (self.onSingleTap) {
         self.onSingleTap();
     }

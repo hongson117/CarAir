@@ -31,6 +31,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
         _alertDistanceM = -1;
         _etaText = @"";
         _sourceTag = @"idle";
+        _mapBundleID = @"";
         _updatedAt = 0;
     }
     return self;
@@ -50,6 +51,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
     c.alertDistanceM = self.alertDistanceM;
     c.etaText = self.etaText;
     c.sourceTag = self.sourceTag;
+    c.mapBundleID = self.mapBundleID;
     c.updatedAt = self.updatedAt;
     return c;
 }
@@ -73,6 +75,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
 @property (nonatomic, assign) NSTimeInterval lastGPSPublishAt;
 @property (nonatomic, assign) NSInteger lastLoggedLimit;
 @property (nonatomic, copy) NSString *lastLoggedAlert;
+@property (nonatomic, copy) NSString *syncedMapBundleID;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *clientKeyboardPorts;
 @end
 
@@ -105,8 +108,44 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
 - (void)start {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        self.syncedMapBundleID = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+        self.latestTelemetry.mapBundleID = self.syncedMapBundleID;
         [self startUDPServer];
         [self startHLPWebSocketServer];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handlePrefsChangedInIPC)
+                                                     name:kCAPrefsChangedNotification
+                                                   object:nil];
+    });
+}
+
+- (void)handlePrefsChangedInIPC {
+    [self syncActiveMapBundleID:[CAPrefs shared].preferredMapBundleID];
+}
+
+- (void)syncActiveMapBundleID:(NSString *)mapBundleID {
+    NSString *target = mapBundleID.length ? mapBundleID : ([CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone");
+    dispatch_async(self.ipcQueue, ^{
+        if ([self.syncedMapBundleID isEqualToString:target] &&
+            [self.latestTelemetry.mapBundleID isEqualToString:target]) {
+            return;
+        }
+        NSString *prev = self.syncedMapBundleID ?: @"(none)";
+        self.syncedMapBundleID = target;
+        self.lastWazeHookPacketAt = 0;
+        self.lastLoggedLimit = -1;
+        self.lastLoggedAlert = nil;
+
+        CAWazeTelemetryState *clean = [[CAWazeTelemetryState alloc] init];
+        clean.speedKmh = self.latestTelemetry ? self.latestTelemetry.speedKmh : 0;
+        clean.speedLimitKmh = 0;
+        clean.isNavigating = NO;
+        clean.sourceTag = @"gps";
+        clean.mapBundleID = target;
+        clean.updatedAt = [[NSDate date] timeIntervalSince1970];
+
+        CALogInfo(@"BUBBLE", @"Unified Bubble synced active Map owner: %@ -> %@ (cleared previous map telemetry)", prev, target);
+        [self publishTelemetryState:clean];
     });
 }
 
@@ -445,6 +484,11 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
 
 - (void)parseWazeKeyValueTelemetry:(NSString *)kvBody {
     if (!kvBody.length) return;
+    NSString *activeMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+    // Ignore stray Waze packets whenever the user is using Google Maps or another map app!
+    if (![activeMap isEqualToString:@"com.waze.iphone"] && ![activeMap.lowercaseString containsString:@"waze"]) {
+        return;
+    }
     NSArray<NSString *> *pairs = [kvBody componentsSeparatedByString:@"|"];
     NSMutableDictionary<NSString *, NSString *> *kv = [NSMutableDictionary dictionary];
     for (NSString *p in pairs) {
@@ -511,6 +555,7 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         next.alertDistanceM = -1;
     }
     next.sourceTag = kv[@"src"] ?: @"waze";
+    next.mapBundleID = @"com.waze.iphone";
     next.updatedAt = now;
 
     [self publishTelemetryState:next];
@@ -771,6 +816,10 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         return;
     }
     if ([type isEqualToString:@"s"]) {
+        NSString *activeMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+        if (![activeMap isEqualToString:@"com.waze.iphone"] && ![activeMap.lowercaseString containsString:@"waze"]) {
+            return;
+        }
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         self.lastWazeHookPacketAt = now;
         CAWazeTelemetryState *next = [self.latestTelemetry copy];
@@ -792,6 +841,7 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         }
         if (obj[@"alrD"]) next.alertDistanceM = [obj[@"alrD"] integerValue];
         next.sourceTag = @"hlp";
+        next.mapBundleID = @"com.waze.iphone";
         next.updatedAt = now;
         [self publishTelemetryState:next];
     }

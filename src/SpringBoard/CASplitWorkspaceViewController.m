@@ -78,6 +78,7 @@
     NSString *prevSingle = self.activeSingleBundleID;
 
     [[CAPrefs shared] selectPreferredMapBundleID:mapBundleID];
+    [[CAIPCBridge shared] syncActiveMapBundleID:mapBundleID];
 
     if (self.mode == CAWorkspaceModeSplitScreen) {
         if ([CAPrefs isNavigationBundleID:self.leftBundleID] && ![CAPrefs isNavigationBundleID:self.rightBundleID]) {
@@ -548,6 +549,7 @@
 
     if ([CAPrefs isNavigationBundleID:bundleID]) {
         [[CAPrefs shared] selectPreferredMapBundleID:bundleID];
+        [[CAIPCBridge shared] syncActiveMapBundleID:bundleID];
     }
 
     if (self.rightPane.hostedScene && ![self.rightPane.bundleID isEqualToString:bundleID]) {
@@ -626,8 +628,10 @@
         }
     });
     if ([CAPrefs isNavigationBundleID:rBid] && ![CAPrefs isNavigationBundleID:lBid]) {
+        [[CAIPCBridge shared] syncActiveMapBundleID:rBid];
         [self closeOtherRunningNavigationAppsExcept:rBid];
     } else if ([CAPrefs isNavigationBundleID:lBid] && ![CAPrefs isNavigationBundleID:rBid]) {
+        [[CAIPCBridge shared] syncActiveMapBundleID:lBid];
         [self closeOtherRunningNavigationAppsExcept:lBid];
     }
 
@@ -826,10 +830,12 @@
     closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 28.0);
     [closeBtn addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
-    // Row 2: [🫧 Bong bóng: Tự động / TẮT / Luôn hiện] + [⏹ Tắt hẳn Waze / Bản đồ]
+    // Row 2: [🫧 Bong bóng: Tự tắt/mở (1 cửa) / TẮT / Luôn hiện] + [⏹ Tắt hẳn Bản đồ]
     NSInteger bMode = [CAPrefs shared].bubbleDisplayMode;
+    NSString *mapName = [[CAAppLauncher shared] displayNameForBundleID:curMap];
     NSString *bubTitle = (bMode == 0) ? @"🫧 Bong bóng: TẮT"
-                       : ((bMode == 2) ? @"🫧 Bong bóng: Luôn hiện" : @"🫧 Bong bóng: Tự động (1 cửa)");
+                       : ((bMode == 2) ? [NSString stringWithFormat:@"🫧 Luôn hiện (%@)", mapName]
+                                       : [NSString stringWithFormat:@"🫧 Tự tắt/mở (%@)", mapName]);
     CGFloat row2Y = 41.0;
     CGFloat bubW = floor((cardW - 20.0 - gap) * 0.56);
     CGFloat killW = (cardW - 20.0 - gap) - bubW;
@@ -1058,6 +1064,8 @@
         }
         if ([CAPrefs isNavigationBundleID:bid]) {
             [[CAPrefs shared] selectPreferredMapBundleID:bid];
+            [[CAIPCBridge shared] syncActiveMapBundleID:bid];
+            [self closeOtherRunningNavigationAppsExcept:bid];
         }
         self.rightBundleID = bid;
         [self.rightPane loadAppWithBundleID:bid];
@@ -1065,6 +1073,11 @@
         if ([self.rightBundleID isEqualToString:bid]) {
             [self swapSplitPanes];
             return;
+        }
+        if ([CAPrefs isNavigationBundleID:bid] && ![CAPrefs isNavigationBundleID:self.rightBundleID]) {
+            [[CAPrefs shared] selectPreferredMapBundleID:bid];
+            [[CAIPCBridge shared] syncActiveMapBundleID:bid];
+            [self closeOtherRunningNavigationAppsExcept:bid];
         }
         self.leftBundleID = bid;
         [self.leftPane loadAppWithBundleID:bid];
