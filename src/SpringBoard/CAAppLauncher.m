@@ -28,6 +28,7 @@
 @property (nonatomic, strong) NSMutableDictionary<NSString *, CAHostedSceneRecord *> *hostedRecords;
 @property (nonatomic, strong) NSMutableSet<NSString *> *keepAliveBundleIDs;
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *iconCache;
+@property (nonatomic, copy) NSArray<CAAppEntry *> *cachedBridgedEntries;
 @property (nonatomic, strong) UIImage *cachedBrandIcon;
 @property (nonatomic, strong) NSMutableSet<id> *activeTransactions;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingAcquisitions;
@@ -53,8 +54,16 @@
         _iconCache.countLimit = 120;
         _activeTransactions = [NSMutableSet set];
         _pendingAcquisitions = [NSMutableDictionary dictionary];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(invalidateBridgedCache)
+                                                     name:kCAPrefsChangedNotification
+                                                   object:nil];
     }
     return self;
+}
+
+- (void)invalidateBridgedCache {
+    self.cachedBridgedEntries = nil;
 }
 
 - (UIImage *)carAirBrandIcon {
@@ -164,6 +173,9 @@
 }
 
 - (NSArray<CAAppEntry *> *)bridgedAppEntries {
+    if (self.cachedBridgedEntries.count > 0) {
+        return self.cachedBridgedEntries;
+    }
     NSMutableArray<CAAppEntry *> *entries = [NSMutableArray array];
     Class sbCtrlCls = NSClassFromString(@"SBApplicationController");
     for (NSString *bid in [CAPrefs shared].bridgedBundleIDs) {
@@ -177,6 +189,9 @@
         e.displayName = [self displayNameForBundleID:bid];
         e.icon = [self iconForBundleID:bid];
         [entries addObject:e];
+    }
+    if (entries.count > 0) {
+        self.cachedBridgedEntries = [entries copy];
     }
     return entries;
 }

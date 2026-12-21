@@ -24,7 +24,6 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 @property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, strong) CAWazeBubbleView *renderBubble;
-@property (nonatomic, strong) id carPlayServiceClient;
 @property (nonatomic, assign) int lastKnownCarPlayAppPID;
 @property (nonatomic, assign) NSTimeInterval lastCarPlayLaunchAttemptAt;
 @property (nonatomic, copy) NSArray<NSDictionary *> *cachedHomeHitBoxes;
@@ -44,7 +43,7 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _serverQueue = dispatch_queue_create("com.carair.headunit.tcp", DISPATCH_QUEUE_CONCURRENT);
+        _serverQueue = dispatch_queue_create("com.carair.headunit.tcp", DISPATCH_QUEUE_SERIAL);
         _listenFD = -1;
     }
     return self;
@@ -107,55 +106,44 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
 }
 
 - (void)ensureCarPlayAppProcessLaunchedAndHandshaken {
-    int pid = [self runningCarPlayAppPID];
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (pid <= 0 && (now - self.lastCarPlayLaunchAttemptAt) > 5.0) {
-        self.lastCarPlayLaunchAttemptAt = now;
-        // Wake com.apple.CarPlayApp.service via Apple's BoardServices client SBSApplicationCarPlayService!
-        Class sbsCls = NSClassFromString(@"SBSApplicationCarPlayService");
-        if (sbsCls) {
-            SBSApplicationCarPlayService *svc = [[sbsCls alloc] init];
-            self.carPlayServiceClient = svc;
-            if ([svc respondsToSelector:@selector(fetchIconStateForVehicleId:withCompletion:)]) {
-                [svc fetchIconStateForVehicleId:@"CarAirUSBHeadUnit" withCompletion:^(__unused id st, NSError *err) {
-                    CALogInfo(@"CARPLAY", @"Woke com.apple.CarPlayApp.service via SBSApplicationCarPlayService (err=%@)", err);
-                    [self sendCommandViaCarPlayApp:[@"HELLO|" stringByAppendingString:kCAHeadUnitMetricsStr]];
-                }];
-            }
-        }
+    if (![CACarPlayManager shared].carWorkspace) {
+        [self sendCommandViaCarPlayApp:[@"HELLO|" stringByAppendingString:kCAHeadUnitMetricsStr]];
     }
 }
 
 - (BOOL)sendCommandViaCarPlayApp:(NSString *)simSubcommand {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int cpPid = [self runningCarPlayAppPID];
     BOOL gotAck = NO;
-    if (fd >= 0) {
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 120000; // 120ms fast local loopback check
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (cpPid > 0) {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd >= 0) {
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 60000; // 60ms fast loopback check when CarPlay.app is running
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(49723);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            struct sockaddr_in addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(49723);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-        NSString *pkt = [NSString stringWithFormat:@"HU_SIM|%@", simSubcommand];
-        NSData *d = [pkt dataUsingEncoding:NSUTF8StringEncoding];
-        sendto(fd, d.bytes, d.length, 0, (const struct sockaddr *)&addr, sizeof(addr));
+            NSString *pkt = [NSString stringWithFormat:@"HU_SIM|%@", simSubcommand];
+            NSData *d = [pkt dataUsingEncoding:NSUTF8StringEncoding];
+            sendto(fd, d.bytes, d.length, 0, (const struct sockaddr *)&addr, sizeof(addr));
 
-        char buf[256];
-        ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, NULL, NULL);
-        if (n > 0) {
-            buf[n] = '\0';
-            NSString *ack = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
-            if ([ack hasPrefix:@"HU_OK|pid="]) {
-                self.lastKnownCarPlayAppPID = [[[ack substringFromIndex:10] componentsSeparatedByString:@"|"].firstObject intValue];
-                gotAck = YES;
+            char buf[256];
+            ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, NULL, NULL);
+            if (n > 0) {
+                buf[n] = '\0';
+                NSString *ack = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+                if ([ack hasPrefix:@"HU_OK|pid="]) {
+                    self.lastKnownCarPlayAppPID = [[[ack substringFromIndex:10] componentsSeparatedByString:@"|"].firstObject intValue];
+                    gotAck = YES;
+                }
             }
+            close(fd);
         }
-        close(fd);
     }
 
     if (gotAck) return YES;
