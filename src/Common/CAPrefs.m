@@ -84,23 +84,30 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     // One-time v1.1.0 migration in SpringBoard/Preferences: ensure Waze Mod (com.waze.iphone) is bridged & set as default right map app
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     BOOL canMigrate = [procName isEqualToString:@"SpringBoard"] || [procName isEqualToString:@"Preferences"];
-    if (canMigrate && ![dict[@"migratedWazeV110"] boolValue]) {
+    if (canMigrate && (![dict[@"migratedWazeV110"] boolValue] || ![dict[@"migratedCleanVF8V205"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
-        mut[@"migratedWazeV110"] = @YES;
-        if (![mut[@"rightBundleID"] isKindOfClass:[NSString class]] ||
-            [mut[@"rightBundleID"] isEqualToString:@"com.google.Maps"] ||
-            [(NSString *)mut[@"rightBundleID"] length] == 0) {
-            mut[@"rightBundleID"] = @"com.waze.iphone";
+        if (![dict[@"migratedWazeV110"] boolValue]) {
+            mut[@"migratedWazeV110"] = @YES;
+            if (![mut[@"rightBundleID"] isKindOfClass:[NSString class]] ||
+                [mut[@"rightBundleID"] isEqualToString:@"com.google.Maps"] ||
+                [(NSString *)mut[@"rightBundleID"] length] == 0) {
+                mut[@"rightBundleID"] = @"com.waze.iphone";
+            }
+            NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
+            if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
+                [mset addObjectsFromArray:mut[@"bridgedBundleIDs"]];
+            } else {
+                [mset addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
+            }
+            [mset addObject:@"com.waze.iphone"];
+            [mset addObject:@"com.google.ios.youtube"];
+            mut[@"bridgedBundleIDs"] = mset.array;
         }
-        NSMutableOrderedSet *mset = [NSMutableOrderedSet orderedSet];
-        if ([mut[@"bridgedBundleIDs"] isKindOfClass:[NSArray class]] && [(NSArray *)mut[@"bridgedBundleIDs"] count] > 0) {
-            [mset addObjectsFromArray:mut[@"bridgedBundleIDs"]];
-        } else {
-            [mset addObjectsFromArray:[CAPrefs defaultStarterBundleIDs]];
+        if (![dict[@"migratedCleanVF8V205"] boolValue]) {
+            mut[@"migratedCleanVF8V205"] = @YES;
+            mut[@"showDiagnosticHUD"] = @NO;
+            mut[@"showFloatingDeskButton"] = @NO;
         }
-        [mset addObject:@"com.waze.iphone"];
-        [mset addObject:@"com.google.ios.youtube"];
-        mut[@"bridgedBundleIDs"] = mset.array;
         if ([mut writeToFile:path atomically:YES]) {
             dict = mut;
             self.prefsFileReadableOnDisk = YES;

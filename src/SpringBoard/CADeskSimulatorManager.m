@@ -127,10 +127,13 @@
     });
     notify_register_dispatch("com.carair.split.swap", &t6, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf.deskWorkspace swapSplitPanes];
+        [[CACarPlayManager shared].carWorkspace swapSplitPanes];
     });
     notify_register_dispatch("com.carair.split.ratio", &t7, dispatch_get_main_queue(), ^(__unused int t) {
         [[CAPrefs shared] reload];
-        [weakSelf.deskWorkspace applySplitRatio:[CAPrefs shared].splitRatio animated:YES];
+        CGFloat r = [CAPrefs shared].splitRatio;
+        [weakSelf.deskWorkspace applySplitRatio:r animated:YES];
+        [[CACarPlayManager shared].carWorkspace applySplitRatio:r animated:YES];
     });
     notify_register_dispatch("com.carair.screenshot", &t8, dispatch_get_main_queue(), ^(__unused int t) {
         [weakSelf captureScreenshot];

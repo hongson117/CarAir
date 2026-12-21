@@ -388,9 +388,34 @@
     });
 }
 
+- (void)ensureDisplayPipelineReadyForColdLaunch {
+    // When cold-launching OpenGL/Metal vector-map apps (Waze Mod, Google Maps) while the iPhone screen
+    // sits dimmed/off in the car console or on a desk, iOS halts CADisplay.mainDisplay's initial vsync
+    // until SBBacklightController wakes the display pipeline once. After initial GPU context creation,
+    // SBMainDisplaySceneManager + bls_setLiveUpdating keep rendering live even after the screen re-sleeps!
+    Class blCls = NSClassFromString(@"SBBacklightController");
+    if (blCls && [blCls respondsToSelector:@selector(sharedInstance)]) {
+        SBBacklightController *bl = [blCls sharedInstance];
+        BOOL isDim = [bl respondsToSelector:@selector(screenIsDim)] ? [bl screenIsDim] : YES;
+        if (isDim && [bl respondsToSelector:@selector(turnOnScreenFullyWithBacklightSource:)]) {
+            [bl turnOnScreenFullyWithBacklightSource:1];
+        }
+    }
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    if (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)]) {
+        SBLockScreenManager *ls = [lsCls sharedInstance];
+        if ([ls respondsToSelector:@selector(isUILocked)] && [ls isUILocked]) {
+            if ([ls respondsToSelector:@selector(unlockUIFromSource:withOptions:)]) {
+                [ls unlockUIFromSource:1 withOptions:nil];
+            }
+        }
+    }
+}
+
 - (void)startSceneTransactionForBundleID:(NSString *)bundleID
                               completion:(void (^)(FBScene *scene, NSError *error))completion {
     @try {
+        [self ensureDisplayPipelineReadyForColdLaunch];
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
         Class txCls = NSClassFromString(@"FBApplicationUpdateScenesTransaction");
         if (!txCls || !mainDisp) {
