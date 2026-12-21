@@ -16,12 +16,20 @@ jobs:
       - name: Checkout CarAir
         uses: actions/checkout@v4
 
-      - name: Install Packaging Dependencies
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Install Fast Static Packaging Tools (Zero Homebrew)
         run: |
-          brew install ldid dpkg xz
+          mkdir -p "$RUNNER_TEMP/bin"
+          ARCH_NAME="$(uname -m)"
+          if [ "$ARCH_NAME" = "arm64" ]; then
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64"
+          else
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64"
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/bin/ldid" "$LDID_URL"
+          cp scripts/dpkg_deb_fast.py "$RUNNER_TEMP/bin/dpkg-deb"
+          chmod +x "$RUNNER_TEMP/bin/ldid" "$RUNNER_TEMP/bin/dpkg-deb"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/ldid" || true
 
       - name: Setup RootHide Theos & Upstream Theos + iOS 16.5 SDK
         run: |
