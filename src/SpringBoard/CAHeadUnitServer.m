@@ -652,7 +652,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             [appsArr addObject:@{ @"bid" : e.bundleID ?: @"", @"name" : e.displayName ?: @"" }];
         }
         statusDict = @{
-            @"version" : @"2.0.6",
+            @"version" : @"2.0.7",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),

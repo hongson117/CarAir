@@ -38,6 +38,20 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>label</key>
+			<string>Kết nối Xe &amp; Cài đặt CarPlay</string>
+			<key>icon</key>
+			<string>CarPlayIcon.png</string>
+			<key>action</key>
+			<string>showCarPlaySettings:</string>
+			<key>get</key>
+			<string>pairedCarSummaryString:</string>
+			<key>isController</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
 			<true/>

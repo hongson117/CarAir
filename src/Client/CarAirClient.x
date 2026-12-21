@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <string.h>
 #import "CALogger.h"
@@ -685,14 +686,189 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end // group BridgedClientHooks
 
+#pragma mark - Preferences.app CarKitSettings Integration (Pair Vehicles & Reorder Bridged Icons in Settings -> CarPlay)
+
+@interface UIImage (CAPrefsAppIcon)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleID format:(int)format scale:(CGFloat)scale;
+@end
+
+static id CAPrefsEnsureCarPlayDeclaration(id decl, NSString *bundleID, NSString *path) {
+    if (![CAPrefs shared].enabled || !bundleID.length || ![[CAPrefs shared] isAppBridged:bundleID]) {
+        return decl;
+    }
+    if (!decl) {
+        Class cls = NSClassFromString(@"CRCarPlayAppDeclaration");
+        if (cls) {
+            decl = [[cls alloc] init];
+            SEL setBid = NSSelectorFromString(@"setBundleIdentifier:");
+            if ([decl respondsToSelector:setBid]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(decl, setBid, bundleID);
+            }
+            SEL setPath = NSSelectorFromString(@"setBundlePath:");
+            if (path.length && [decl respondsToSelector:setPath]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(decl, setPath, path);
+            }
+        }
+    }
+    if (decl) {
+        SEL setMaps = NSSelectorFromString(@"setSupportsMaps:");
+        if ([decl respondsToSelector:setMaps]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, setMaps, YES);
+        }
+        SEL setTmpl = NSSelectorFromString(@"setSupportsTemplates:");
+        if ([CAPrefs shared].forcePhoneModeForNavApps && [decl respondsToSelector:setTmpl]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(decl, setTmpl, NO);
+        }
+    }
+    return decl;
+}
+
+static id CAPrefsApplyCarPlayPolicy(id policy, NSString *bid) {
+    if (![CAPrefs shared].enabled || !bid.length || ![[CAPrefs shared] isAppBridged:bid]) {
+        return policy;
+    }
+    if (!policy) {
+        Class polCls = NSClassFromString(@"CRCarPlayAppPolicy");
+        if (polCls) policy = [[polCls alloc] init];
+    }
+    if (!policy) return nil;
+
+    SEL s1 = NSSelectorFromString(@"setCarPlaySupported:");
+    SEL s2 = NSSelectorFromString(@"setCanDisplayOnCarScreen:");
+    SEL s3 = NSSelectorFromString(@"setLaunchUsingSiri:");
+    SEL s4 = NSSelectorFromString(@"setLaunchUsingMusicUIService:");
+    SEL s5 = NSSelectorFromString(@"setLaunchUsingTemplateUI:");
+    if ([policy respondsToSelector:s1]) ((void (*)(id, SEL, BOOL))objc_msgSend)(policy, s1, YES);
+    if ([policy respondsToSelector:s2]) ((void (*)(id, SEL, BOOL))objc_msgSend)(policy, s2, YES);
+    if ([policy respondsToSelector:s3]) ((void (*)(id, SEL, BOOL))objc_msgSend)(policy, s3, NO);
+    if ([policy respondsToSelector:s4]) ((void (*)(id, SEL, BOOL))objc_msgSend)(policy, s4, NO);
+    if ([CAPrefs shared].forcePhoneModeForNavApps && [policy respondsToSelector:s5]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(policy, s5, NO);
+    }
+    return policy;
+}
+
+typedef id (*CACRIconForBidIMP)(id, SEL, NSString *);
+static CACRIconForBidIMP gOrigCRIconForBidIMP = NULL;
+
+static id CAHookedCRIconForBundleIdentifier(id self, SEL _cmd, NSString *bid) {
+    id iconObj = gOrigCRIconForBidIMP ? gOrigCRIconForBidIMP(self, _cmd, bid) : nil;
+    if (![CAPrefs shared].enabled || ![bid isKindOfClass:[NSString class]] || !bid.length || ![[CAPrefs shared] isAppBridged:bid]) {
+        return iconObj;
+    }
+
+    Class iconCls = NSClassFromString(@"CRApplicationIcon");
+    SEL initSel = NSSelectorFromString(@"initWithBundleIdentifier:");
+    if (!iconObj && iconCls && [iconCls instancesRespondToSelector:initSel]) {
+        iconObj = ((id (*)(id, SEL, id))objc_msgSend)([iconCls alloc], initSel, bid);
+    }
+    if (iconObj) {
+        SEL getImgSel = NSSelectorFromString(@"iconImage");
+        SEL setImgSel = NSSelectorFromString(@"setIconImage:");
+        UIImage *curImg = [iconObj respondsToSelector:getImgSel] ? ((id (*)(id, SEL))objc_msgSend)(iconObj, getImgSel) : nil;
+        if (!curImg && [iconObj respondsToSelector:setImgSel] &&
+            [UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
+            UIImage *appImg = [UIImage _applicationIconImageForBundleIdentifier:bid format:0 scale:[UIScreen mainScreen].scale];
+            if (appImg) {
+                ((void (*)(id, SEL, id))objc_msgSend)(iconObj, setImgSel, appImg);
+            }
+        }
+        SEL getNameSel = NSSelectorFromString(@"displayName");
+        SEL setNameSel = NSSelectorFromString(@"setDisplayName:");
+        NSString *curName = [iconObj respondsToSelector:getNameSel] ? ((id (*)(id, SEL))objc_msgSend)(iconObj, getNameSel) : nil;
+        if ((!curName || !curName.length) && [iconObj respondsToSelector:setNameSel]) {
+            NSString *resolvedName = nil;
+            Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+            SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+            SEL locSel = NSSelectorFromString(@"localizedName");
+            if (proxyCls && [proxyCls respondsToSelector:proxySel]) {
+                id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, proxySel, bid);
+                if (proxy && [proxy respondsToSelector:locSel]) {
+                    resolvedName = ((id (*)(id, SEL))objc_msgSend)(proxy, locSel);
+                }
+            }
+            if (!resolvedName.length) resolvedName = [[bid componentsSeparatedByString:@"."] lastObject] ?: bid;
+            ((void (*)(id, SEL, id))objc_msgSend)(iconObj, setNameSel, resolvedName);
+        }
+    }
+    return iconObj;
+}
+
+static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
+    static BOOL sHooked = NO;
+    if (sHooked) return;
+    Class pmCls = NSClassFromString(@"CRHomeScreenPersistenceManager");
+    if (!pmCls) return;
+    Method m = class_getInstanceMethod(pmCls, NSSelectorFromString(@"_iconForBundleIdentifier:"));
+    if (m) {
+        gOrigCRIconForBidIMP = (CACRIconForBidIMP)method_setImplementation(m, (IMP)CAHookedCRIconForBundleIdentifier);
+        sHooked = YES;
+        CALogInfo(@"CARPLAY", @"Hooked CarKitSettings CRHomeScreenPersistenceManager inside Preferences.app for bridged icon layout!");
+    }
+}
+
+%group PreferencesCarKitHooks
+
+%hook CRCarPlayAppDeclaration
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID entitlements:(id)ents infoPlist:(id)info {
+    return CAPrefsEnsureCarPlayDeclaration(%orig, bundleID, nil);
+}
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents {
+    return CAPrefsEnsureCarPlayDeclaration(%orig, bundleID, nil);
+}
+
++ (id)declarationForBundleIdentifier:(NSString *)bundleID info:(id)info entitlements:(id)ents bundlePath:(NSString *)path {
+    return CAPrefsEnsureCarPlayDeclaration(%orig, bundleID, path);
+}
+
++ (id)declarationForAppProxy:(id)proxy {
+    SEL idSel = NSSelectorFromString(@"applicationIdentifier");
+    NSString *bid = (proxy && [proxy respondsToSelector:idSel]) ? ((id (*)(id, SEL))objc_msgSend)(proxy, idSel) : nil;
+    return CAPrefsEnsureCarPlayDeclaration(%orig, bid, nil);
+}
+
+%end
+
+%hook CRCarPlayAppPolicyEvaluator
+
+- (id)effectivePolicyForAppDeclaration:(id)decl {
+    SEL bSel = NSSelectorFromString(@"bundleIdentifier");
+    NSString *bid = (decl && [decl respondsToSelector:bSel]) ? ((id (*)(id, SEL))objc_msgSend)(decl, bSel) : nil;
+    return CAPrefsApplyCarPlayPolicy(%orig, bid);
+}
+
+- (id)effectivePolicyForAppDeclaration:(id)decl inVehicleWithCertificateSerial:(id)serial {
+    SEL bSel = NSSelectorFromString(@"bundleIdentifier");
+    NSString *bid = (decl && [decl respondsToSelector:bSel]) ? ((id (*)(id, SEL))objc_msgSend)(decl, bSel) : nil;
+    return CAPrefsApplyCarPlayPolicy(%orig, bid);
+}
+
+%end
+
+%end // group PreferencesCarKitHooks
+
 %ctor {
     @autoreleasepool {
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
+        if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
+            dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
+            [CAPrefs shared];
+            %init(PreferencesCarKitHooks);
+            CAInstallCarKitSettingsBundleHooksIfNeeded();
+            [[NSNotificationCenter defaultCenter] addObserverForName:NSBundleDidLoadNotification
+                                                              object:nil
+                                                               queue:[NSOperationQueue mainQueue]
+                                                          usingBlock:^(__unused NSNotification *note) {
+                CAInstallCarKitSettingsBundleHooksIfNeeded();
+            }];
+            return;
+        }
         if (!bundleID.length ||
             [bundleID isEqualToString:@"com.apple.springboard"] ||
             [bundleID isEqualToString:@"com.apple.CarPlayApp"] ||
             [bundleID hasPrefix:@"com.apple.CarPlay"] ||
-            [bundleID isEqualToString:@"com.apple.Preferences"] ||
             [bundleID hasPrefix:@"com.apple.WebKit"] ||
             [bundleID hasPrefix:@"com.apple.UIKit"]) {
             return;
@@ -712,7 +888,7 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.0.6 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.0.7 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

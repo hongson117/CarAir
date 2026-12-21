@@ -7,7 +7,9 @@
 #import "CALogger.h"
 #import "CARootPath.h"
 #include <notify.h>
+#include <dlfcn.h>
 #include <spawn.h>
+#include <objc/message.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,6 +19,18 @@ extern char **environ;
 @interface LSApplicationProxy_CAPrefs : NSObject
 + (instancetype)applicationProxyForIdentifier:(NSString *)identifier;
 - (NSString *)localizedName;
+@end
+
+@interface NSObject (CAPrefsPSController)
+- (id)rootController;
+- (void)setRootController:(id)rc;
+- (void)setParentController:(id)pc;
+- (void)setSpecifier:(id)spec;
+- (void)pushController:(id)controller animate:(BOOL)animate;
+@end
+
+@interface CARootListController ()
+@property (nonatomic, copy) NSString *pairedCarsSummary;
 @end
 
 @implementation CARootListController
@@ -35,6 +49,7 @@ extern char **environ;
         tv.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     }
     [self setupBrandHeaderView];
+    [self refreshPairedVehiclesSummary];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -42,6 +57,7 @@ extern char **environ;
     [[CAPrefs shared] reload];
     [self reloadSpecifiers];
     [self setupBrandHeaderView];
+    [self refreshPairedVehiclesSummary];
 }
 
 - (void)setupBrandHeaderView {
@@ -88,7 +104,7 @@ extern char **environ;
     [card addSubview:titleLbl];
 
     UILabel *badgeLbl = [[UILabel alloc] initWithFrame:CGRectMake(172.0, 19.0, 138.0, 20.0)];
-    badgeLbl.text = @"v2.0.6 • VF8 Ready";
+    badgeLbl.text = @"v2.0.7 • VF8 Ready";
     badgeLbl.textColor = [UIColor colorWithRed:0.35 green:0.98 blue:0.72 alpha:1.0];
     badgeLbl.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.32 alpha:0.45];
     badgeLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
@@ -188,6 +204,86 @@ extern char **environ;
 - (NSString *)bridgedAppsCountString:(__unused PSSpecifier *)specifier {
     [[CAPrefs shared] reload];
     return [NSString stringWithFormat:@"%lu app", (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
+}
+
+- (void)refreshPairedVehiclesSummary {
+    dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
+    Class mgrCls = NSClassFromString(@"CRPairedVehicleManager");
+    SEL fetchSel = NSSelectorFromString(@"fetchAllVehiclesWithCompletion:");
+    if (!mgrCls || ![mgrCls instancesRespondToSelector:fetchSel]) return;
+
+    id mgr = [[mgrCls alloc] init];
+    __weak typeof(self) weakSelf = self;
+    void (^completion)(id, NSError *) = ^(id vehicles, __unused NSError *err) {
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        if ([vehicles conformsToProtocol:@protocol(NSFastEnumeration)]) {
+            for (id v in vehicles) {
+                NSString *n = nil;
+                if ([v respondsToSelector:@selector(displayName)]) {
+                    n = [v performSelector:@selector(displayName)];
+                }
+                if (![n isKindOfClass:[NSString class]] || !n.length) {
+                    SEL locSel = NSSelectorFromString(@"localizedDisplayName");
+                    if ([v respondsToSelector:locSel]) {
+                        n = ((id (*)(id, SEL))objc_msgSend)(v, locSel);
+                    }
+                }
+                if ([n isKindOfClass:[NSString class]] && n.length > 0) {
+                    [names addObject:n];
+                }
+            }
+        }
+        NSString *summary = names.count > 0 ? [names componentsJoinedByString:@", "] : @"Ghép xe mới";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (![summary isEqualToString:(strongSelf.pairedCarsSummary ?: @"")]) {
+                strongSelf.pairedCarsSummary = summary;
+                [strongSelf reloadSpecifiers];
+            }
+        });
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(mgr, fetchSel, completion);
+}
+
+- (NSString *)pairedCarSummaryString:(__unused PSSpecifier *)specifier {
+    return self.pairedCarsSummary.length ? self.pairedCarsSummary : @"Mở";
+}
+
+- (void)showCarPlaySettings:(PSSpecifier *)specifier {
+    dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
+    dlopen("/System/Library/PreferenceBundles/CarKitSettings.bundle/CarKitSettings", RTLD_NOW);
+    NSBundle *ckBundle = [NSBundle bundleWithPath:@"/System/Library/PreferenceBundles/CarKitSettings.bundle"];
+    if (ckBundle && !ckBundle.isLoaded) {
+        [ckBundle load];
+    }
+
+    Class crSettingsCls = NSClassFromString(@"CRSettingsController");
+    if (crSettingsCls) {
+        UIViewController *vc = [[crSettingsCls alloc] init];
+        if (vc) {
+            if ([vc respondsToSelector:@selector(setRootController:)] && [self respondsToSelector:@selector(rootController)]) {
+                [vc setRootController:[self rootController]];
+            }
+            if ([vc respondsToSelector:@selector(setParentController:)]) {
+                [vc setParentController:self];
+            }
+            if (specifier && [vc respondsToSelector:@selector(setSpecifier:)]) {
+                [vc setSpecifier:specifier];
+            }
+            if ([self respondsToSelector:@selector(pushController:animate:)]) {
+                [self pushController:vc animate:YES];
+            } else {
+                [self.navigationController pushViewController:vc animated:YES];
+            }
+            return;
+        }
+    }
+
+    NSURL *fallbackURL = [NSURL URLWithString:@"prefs:root=General&path=CARPLAY"];
+    if (fallbackURL) {
+        [[UIApplication sharedApplication] openURL:fallbackURL options:@{} completionHandler:nil];
+    }
 }
 
 - (NSString *)leftAppNameString:(__unused PSSpecifier *)specifier {
