@@ -350,11 +350,16 @@
     self.hidden = !visible;
     if (!visible || (!self.superview && !self.hostTightWindow)) return;
 
-    CGRect sv = self.hostTightWindow
-        ? CGRectMake(0, 0,
-                     self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0,
-                     self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0)
-        : self.superview.bounds;
+    CGRect sv = self.superview ? self.superview.bounds : CGRectZero;
+    if (self.hostTightWindow) {
+        if (self.externalVisibleRect.size.width > 100 && self.externalVisibleRect.size.height > 100) {
+            sv = self.externalVisibleRect;
+        } else {
+            sv = CGRectMake(0, 0,
+                            self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0,
+                            self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0);
+        }
+    }
     if (sv.size.width < 100 || sv.size.height < 100) return;
 
     CGSize baseSize = [self preferredUnscaledSize];
@@ -363,21 +368,22 @@
     CGPoint targetCenter;
     if (prefs.wazeBubbleNormX >= 0.0 && prefs.wazeBubbleNormX <= 1.0 &&
         prefs.wazeBubbleNormY >= 0.0 && prefs.wazeBubbleNormY <= 1.0) {
-        targetCenter = CGPointMake(prefs.wazeBubbleNormX * sv.size.width,
-                                   prefs.wazeBubbleNormY * sv.size.height);
+        targetCenter = CGPointMake(sv.origin.x + prefs.wazeBubbleNormX * sv.size.width,
+                                   sv.origin.y + prefs.wazeBubbleNormY * sv.size.height);
     } else {
         if (prefs.wazeBubbleStyle == 1) {
-            CGFloat dockX = self.dockOnRightEdge ? (sv.size.width - 29.0) : 29.0;
-            targetCenter = CGPointMake(dockX, MIN(MAX(sv.size.height * 0.49, 175.0), sv.size.height - 95.0));
+            CGFloat dockX = self.dockOnRightEdge ? (CGRectGetMaxX(sv) - 25.0) : (sv.origin.x + 25.0);
+            targetCenter = CGPointMake(dockX, sv.origin.y + MIN(MAX(sv.size.height * 0.49, 155.0), sv.size.height - 92.0));
         } else {
-            targetCenter = CGPointMake((sv.size.width - 58.0) * 0.72 + (self.dockOnRightEdge ? 0.0 : 58.0), 30.0);
+            targetCenter = CGPointMake(sv.origin.x + (sv.size.width - 50.0) * 0.72 + (self.dockOnRightEdge ? 0.0 : 50.0),
+                                       sv.origin.y + 28.0);
         }
     }
 
     CGFloat halfW = (baseSize.width * sc) * 0.5 + 4.0;
     CGFloat halfH = (baseSize.height * sc) * 0.5 + 4.0;
-    targetCenter.x = MAX(halfW, MIN(sv.size.width - halfW, targetCenter.x));
-    targetCenter.y = MAX(halfH, MIN(sv.size.height - halfH, targetCenter.y));
+    targetCenter.x = MAX(sv.origin.x + halfW, MIN(CGRectGetMaxX(sv) - halfW, targetCenter.x));
+    targetCenter.y = MAX(sv.origin.y + halfH, MIN(CGRectGetMaxY(sv) - halfH, targetCenter.y));
 
     if (self.hostTightWindow) {
         CGFloat winW = ceil(baseSize.width * sc + 8.0);
@@ -423,6 +429,8 @@
     if (self.hostTightWindow) {
         CGFloat extW = self.externalScreenSize.width > 100 ? self.externalScreenSize.width : 800.0;
         CGFloat extH = self.externalScreenSize.height > 100 ? self.externalScreenSize.height : 480.0;
+        CGRect vr = (self.externalVisibleRect.size.width > 100 && self.externalVisibleRect.size.height > 100)
+            ? self.externalVisibleRect : CGRectMake(0, 0, extW, extH);
         if (pan.state == UIGestureRecognizerStateBegan) {
             self.panGrabPointInWindow = [pan locationInView:self.hostTightWindow];
             return;
@@ -431,21 +439,21 @@
         CGRect wf = self.hostTightWindow.frame;
         wf.origin.x += (cur.x - self.panGrabPointInWindow.x);
         wf.origin.y += (cur.y - self.panGrabPointInWindow.y);
-        wf.origin.x = MAX(0.0, MIN(extW - wf.size.width, wf.origin.x));
-        wf.origin.y = MAX(0.0, MIN(extH - wf.size.height, wf.origin.y));
+        wf.origin.x = MAX(vr.origin.x, MIN(CGRectGetMaxX(vr) - wf.size.width, wf.origin.x));
+        wf.origin.y = MAX(vr.origin.y, MIN(CGRectGetMaxY(vr) - wf.size.height, wf.origin.y));
         self.hostTightWindow.frame = wf;
 
         if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-            if (wf.origin.x > extW - wf.size.width - 22.0) wf.origin.x = extW - wf.size.width;
-            else if (wf.origin.x < 22.0) wf.origin.x = 0.0;
-            if (wf.origin.y < 16.0) wf.origin.y = 4.0;
+            if (wf.origin.x > CGRectGetMaxX(vr) - wf.size.width - 22.0) wf.origin.x = CGRectGetMaxX(vr) - wf.size.width;
+            else if (wf.origin.x < vr.origin.x + 22.0) wf.origin.x = vr.origin.x;
+            if (wf.origin.y < vr.origin.y + 16.0) wf.origin.y = vr.origin.y + 4.0;
             [UIView animateWithDuration:0.18 animations:^{
                 self.hostTightWindow.frame = wf;
             }];
             CGFloat cx = CGRectGetMidX(wf);
             CGFloat cy = CGRectGetMidY(wf);
-            [[CAPrefs shared] updateValue:@(cx / extW) forKey:@"wazeBubbleNormX"];
-            [[CAPrefs shared] updateValue:@(cy / extH) forKey:@"wazeBubbleNormY"];
+            [[CAPrefs shared] updateValue:@((cx - vr.origin.x) / MAX(vr.size.width, 1.0)) forKey:@"wazeBubbleNormX"];
+            [[CAPrefs shared] updateValue:@((cy - vr.origin.y) / MAX(vr.size.height, 1.0)) forKey:@"wazeBubbleNormY"];
         }
         return;
     }

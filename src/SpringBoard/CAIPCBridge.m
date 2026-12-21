@@ -4,6 +4,7 @@
 #import "CAPrefs.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -161,8 +162,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
     }
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    ioctl(fd, FIONBIO, &yes);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -196,7 +196,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
     while (1) {
         struct sockaddr_in peer;
         socklen_t peerLen = sizeof(peer);
-        ssize_t n = recvfrom(self.udpFD, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&peer, &peerLen);
+        ssize_t n = recvfrom(self.udpFD, buf, sizeof(buf) - 1, MSG_DONTWAIT, (struct sockaddr *)&peer, &peerLen);
         if (n <= 0) break;
         buf[n] = '\0';
         NSString *msg = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
@@ -232,7 +232,7 @@ NSString * const kCAWazeTelemetryDidUpdateNotification = @"com.carair.waze.telem
                            prefs.verboseLogging ? 1 : 0];
         NSData *outData = [reply dataUsingEncoding:NSUTF8StringEncoding];
         if (peer && self.udpFD >= 0) {
-            sendto(self.udpFD, outData.bytes, outData.length, 0, (const struct sockaddr *)peer, peerLen);
+            sendto(self.udpFD, outData.bytes, outData.length, MSG_DONTWAIT, (const struct sockaddr *)peer, peerLen);
         }
         return;
     }
@@ -447,8 +447,7 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
     if (fd < 0) return;
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    ioctl(fd, FIONBIO, &yes);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -484,8 +483,8 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         int cfd = accept(self.wsListenFD, (struct sockaddr *)&cli, &cliLen);
         if (cfd < 0) break;
 
-        int flags = fcntl(cfd, F_GETFL, 0);
-        if (flags >= 0) fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
+        int one = 1;
+        ioctl(cfd, FIONBIO, &one);
 
         NSNumber *key = @(cfd);
         [self.wsClientFDs addObject:key];
@@ -496,7 +495,7 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         dispatch_source_t csrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)cfd, 0, self.ipcQueue);
         dispatch_source_set_event_handler(csrc, ^{
             uint8_t tmp[2048];
-            ssize_t r = recv(cfd, tmp, sizeof(tmp), 0);
+            ssize_t r = recv(cfd, tmp, sizeof(tmp), MSG_DONTWAIT);
             if (r <= 0) {
                 [weakSelf closeWebSocketClient:cfd];
                 return;

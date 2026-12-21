@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -55,6 +56,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 // Real External CarPlay Display Windows (mounted directly on external CADisplay inside SpringBoard!)
 @property (nonatomic, strong) FBSDisplayConfiguration *externalCarDisplayConfig;
+@property (nonatomic, copy) NSString *mountedCarDisplayKey;
 @property (nonatomic, strong) UIWindow *carWorkspaceWindow;
 @property (nonatomic, strong) UIWindow *carBubbleWindow;
 @property (nonatomic, strong) CAWazeBubbleView *carWazeBubble;
@@ -121,8 +123,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     dispatch_once(&onceToken, ^{
         sFD = socket(AF_INET, SOCK_DGRAM, 0);
         if (sFD >= 0) {
-            int flags = fcntl(sFD, F_GETFL, 0);
-            if (flags >= 0) fcntl(sFD, F_SETFL, flags | O_NONBLOCK);
+            int one = 1;
+            ioctl(sFD, FIONBIO, &one);
+            setsockopt(sFD, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             memset(&sAddr, 0, sizeof(sAddr));
             sAddr.sin_family = AF_INET;
             sAddr.sin_port = htons(49723);
@@ -131,7 +134,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     });
     if (sFD < 0) return;
     NSData *d = [packet dataUsingEncoding:NSUTF8StringEncoding];
-    sendto(sFD, d.bytes, d.length, 0, (const struct sockaddr *)&sAddr, sizeof(sAddr));
+    sendto(sFD, d.bytes, d.length, MSG_DONTWAIT, (const struct sockaddr *)&sAddr, sizeof(sAddr));
 }
 
 - (void)broadcastStateToCarPlayApp {
@@ -168,12 +171,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 #pragma mark - Resolve Real External CarPlay FBSDisplayConfiguration Inside SpringBoard (Verified iOS 16)
 
-- (FBSDisplayConfiguration *)resolveExternalCarPlayDisplayConfigurationWithHint:(NSString *)hintScreenID {
+- (FBSDisplayConfiguration *)resolveExternalCarPlayDisplayConfigurationWithHint:(NSString *)hintScreenID
+                                                                    resolvedKey:(NSString **)outKey {
     if ([hintScreenID isEqualToString:@"HEADUNIT_USB_SIM"]) {
         return nil;
     }
 
-    // Tier 1: Exact CarBridge CBSpringBoard16 method — AVExternalDevice.currentCarPlayExternalDevice.screenIDs + [CADisplay displays]
     NSString *targetUID = hintScreenID.length ? hintScreenID : nil;
     Class avExtCls = NSClassFromString(@"AVExternalDevice");
     if (!targetUID.length && avExtCls && [avExtCls respondsToSelector:@selector(currentCarPlayExternalDevice)]) {
@@ -183,6 +186,32 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
     }
 
+    // Tier 1: Authoritative FBDisplayManager connectedIdentities where [identity isCarDisplay] == YES
+    // (returns stable canonical FBSDisplayConfiguration & FBSDisplayIdentity so UIRootSceneWindow never thrashes!)
+    FBDisplayManager *fbm = [NSClassFromString(@"FBDisplayManager") sharedInstance];
+    if (fbm && [fbm respondsToSelector:@selector(connectedIdentities)] &&
+        [fbm respondsToSelector:@selector(configurationForIdentity:)]) {
+        FBSDisplayConfiguration *fallbackCarCfg = nil;
+        for (FBSDisplayIdentity *ident in [fbm connectedIdentities]) {
+            if ([ident respondsToSelector:@selector(isCarDisplay)] && [ident isCarDisplay]) {
+                FBSDisplayConfiguration *cfg = [fbm configurationForIdentity:ident];
+                if (!cfg) continue;
+                NSString *hw = [cfg respondsToSelector:@selector(hardwareIdentifier)] ? [cfg hardwareIdentifier] : nil;
+                if (targetUID.length && hw.length && [hw isEqualToString:targetUID]) {
+                    if (outKey) *outKey = hw;
+                    return cfg;
+                }
+                if (!fallbackCarCfg) fallbackCarCfg = cfg;
+            }
+        }
+        if (fallbackCarCfg) {
+            NSString *hw = [fallbackCarCfg respondsToSelector:@selector(hardwareIdentifier)] ? [fallbackCarCfg hardwareIdentifier] : nil;
+            if (outKey) *outKey = hw.length ? hw : (targetUID ?: @"carDisplay");
+            return fallbackCarCfg;
+        }
+    }
+
+    // Tier 2: CarBridge CBSpringBoard16 method — [CADisplay displays] matching targetUID
     Class caDispCls = NSClassFromString(@"CADisplay");
     Class fbsCfgCls = NSClassFromString(@"FBSDisplayConfiguration");
     CADisplay *mainCAD = (caDispCls && [caDispCls respondsToSelector:@selector(mainDisplay)]) ? [caDispCls mainDisplay] : nil;
@@ -193,19 +222,15 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         if (targetUID.length) {
             for (CADisplay *cad in allDisplays) {
                 if ([cad respondsToSelector:@selector(uniqueId)] && [[cad uniqueId] isEqualToString:targetUID]) {
+                    if (self.externalCarDisplayConfig && [self.mountedCarDisplayKey isEqualToString:targetUID]) {
+                        if (outKey) *outKey = targetUID;
+                        return self.externalCarDisplayConfig;
+                    }
                     FBSDisplayConfiguration *cfg = [[fbsCfgCls alloc] initWithCADisplay:cad isMainDisplay:NO];
-                    if (cfg) return cfg;
-                }
-            }
-        }
-        // Tier 2: FBDisplayManager connectedIdentities where [identity isCarDisplay] == YES
-        FBDisplayManager *fbm = [NSClassFromString(@"FBDisplayManager") sharedInstance];
-        if (fbm && [fbm respondsToSelector:@selector(connectedIdentities)] &&
-            [fbm respondsToSelector:@selector(configurationForIdentity:)]) {
-            for (FBSDisplayIdentity *ident in [fbm connectedIdentities]) {
-                if ([ident respondsToSelector:@selector(isCarDisplay)] && [ident isCarDisplay]) {
-                    FBSDisplayConfiguration *cfg = [fbm configurationForIdentity:ident];
-                    if (cfg) return cfg;
+                    if (cfg) {
+                        if (outKey) *outKey = targetUID;
+                        return cfg;
+                    }
                 }
             }
         }
@@ -213,8 +238,17 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         for (CADisplay *cad in allDisplays) {
             if (mainCAD && cad.displayId == mainCAD.displayId) continue;
             if (cad.bounds.size.width >= 400 && cad.bounds.size.height >= 240) {
+                NSString *k = ([cad respondsToSelector:@selector(uniqueId)] && [cad uniqueId].length)
+                    ? [cad uniqueId] : [NSString stringWithFormat:@"cad-%u", cad.displayId];
+                if (self.externalCarDisplayConfig && [self.mountedCarDisplayKey isEqualToString:k]) {
+                    if (outKey) *outKey = k;
+                    return self.externalCarDisplayConfig;
+                }
                 FBSDisplayConfiguration *cfg = [[fbsCfgCls alloc] initWithCADisplay:cad isMainDisplay:NO];
-                if (cfg) return cfg;
+                if (cfg) {
+                    if (outKey) *outKey = k;
+                    return cfg;
+                }
             }
         }
     }
@@ -257,7 +291,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.carWorkspace.targetDisplayConfiguration = phoneDispCfg;
     }
 
-    FBSDisplayConfiguration *carDispCfg = [self resolveExternalCarPlayDisplayConfigurationWithHint:screenID];
+    NSString *resolvedKey = nil;
+    FBSDisplayConfiguration *carDispCfg = [self resolveExternalCarPlayDisplayConfigurationWithHint:screenID
+                                                                                       resolvedKey:&resolvedKey];
     if (carDispCfg) {
         self.isConnectedToExternalCarPlay = YES;
         CGRect dispBounds = carDispCfg.bounds;
@@ -265,10 +301,25 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             fullSize = dispBounds.size;
             self.currentFullScreenSize = fullSize;
         }
+        if (!resolvedKey.length) resolvedKey = screenID.length ? screenID : @"carDisplay";
+
+        // Compute visible CarPlay ViewArea (supports VinFast VF8 partial split-card mode {{194.7, 21.3}, {436.7, 322.0}}
+        // as well as fullscreen mode {{0, 0}, {640, 360}}) so Floating Waze Bubble is never clipped off-card!
+        CGFloat dockEst = (contentFrame.size.height < 400.0) ? 45.0 : 58.0;
+        CGRect visRect = contentFrame;
+        if (dockRight) {
+            visRect.size.width = MIN(fullSize.width - visRect.origin.x, visRect.size.width + dockEst);
+        } else {
+            CGFloat dx = MIN(visRect.origin.x, dockEst);
+            visRect.origin.x -= dx;
+            visRect.size.width += dx;
+        }
 
         BOOL needRecreateWindows = (!self.carWorkspaceWindow ||
-                                    ![self.externalCarDisplayConfig.identity isEqual:carDispCfg.identity]);
+                                    !self.mountedCarDisplayKey.length ||
+                                    ![self.mountedCarDisplayKey isEqualToString:resolvedKey]);
         self.externalCarDisplayConfig = carDispCfg;
+        self.mountedCarDisplayKey = resolvedKey;
 
         if (needRecreateWindows) {
             [self teardownCarDisplayWindowsOnly];
@@ -311,6 +362,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             bubble.dockOnRightEdge = dockRight;
             bubble.hostTightWindow = bubWin;
             bubble.externalScreenSize = fullSize;
+            bubble.externalVisibleRect = visRect;
             __weak typeof(self) weakSelf = self;
             bubble.onSingleTap = ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -341,6 +393,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             if (self.carWazeBubble) {
                 self.carWazeBubble.dockOnRightEdge = dockRight;
                 self.carWazeBubble.externalScreenSize = fullSize;
+                self.carWazeBubble.externalVisibleRect = visRect;
                 [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
             }
         }
@@ -577,6 +630,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.carWorkspaceWindow = nil;
     }
     self.externalCarDisplayConfig = nil;
+    self.mountedCarDisplayKey = nil;
 }
 
 - (void)handleCarPlayDetach {

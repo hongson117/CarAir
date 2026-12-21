@@ -231,7 +231,7 @@
     CGFloat maxScaleW = b.size.width / 375.0;
     CGFloat maxScaleH = b.size.height / 460.0;
     CGFloat effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
-    if (effScale < 0.36) effScale = 0.36;
+    if (effScale < 0.24) effScale = 0.24;
 
     CGFloat logicalW = round(b.size.width / effScale);
     CGFloat logicalH = round(b.size.height / effScale);

@@ -5,6 +5,7 @@
 #include <notify.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <fcntl.h>
 #include <unistd.h>
 #import "CALogger.h"
@@ -14,8 +15,25 @@
 static const NSInteger kCACarPlayDockSplitBtnTag = 0xCA517;
 
 static int gCPListenFD = -1;
+static dispatch_queue_t gCPUDPQueue = nil;
 static dispatch_source_t gCPListenSource = nil;
 static struct sockaddr_in gSBAddr;
+static NSString *gLastSentAttachMetrics = nil;
+static NSTimeInterval gLastSentAttachTime = 0;
+
+static void CASetSocketNonBlockingSafe(int fd) {
+    if (fd < 0) return;
+    // CRITICAL ON DOPAMINE-ROOTHIDE: /basebin/roothidehooks.dylib hooks variadic fcntl() with a non-variadic
+    // C wrapper that drops O_NONBLOCK on Apple ARM64 stack-variadic ABI! Always use ioctl(FIONBIO) + MSG_DONTWAIT!
+    int one = 1;
+    ioctl(fd, FIONBIO, &one);
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 40000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
 
 static BOOL gSBOverlayVisible = NO;
 static BOOL gSBSplitActive = NO;
@@ -32,8 +50,7 @@ static void CASendToSpringBoard(NSString *packet) {
     dispatch_once(&onceToken, ^{
         sSendFD = socket(AF_INET, SOCK_DGRAM, 0);
         if (sSendFD >= 0) {
-            int flags = fcntl(sSendFD, F_GETFL, 0);
-            if (flags >= 0) fcntl(sSendFD, F_SETFL, flags | O_NONBLOCK);
+            CASetSocketNonBlockingSafe(sSendFD);
             memset(&gSBAddr, 0, sizeof(gSBAddr));
             gSBAddr.sin_family = AF_INET;
             gSBAddr.sin_port = htons(49721);
@@ -43,7 +60,7 @@ static void CASendToSpringBoard(NSString *packet) {
     if (sSendFD < 0) return;
     NSData *d = [packet dataUsingEncoding:NSUTF8StringEncoding];
     if (d.length > 1400) d = [d subdataWithRange:NSMakeRange(0, 1400)];
-    sendto(sSendFD, d.bytes, d.length, 0, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
+    sendto(sSendFD, d.bytes, d.length, MSG_DONTWAIT, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
 }
 
 static void CAUpdateDockSplitButtonHighlight(void) {
@@ -289,6 +306,17 @@ static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
     if (![CAPrefs shared].enabled) return;
     if (dash) gCurrentDashboard = dash;
     NSString *metrics = CABuildDashboardMetricsPayload(dash);
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    BOOL forceSend = ([reason isEqualToString:@"SBQuery"] ||
+                      [reason isEqualToString:@"handleConnect"] ||
+                      [reason isEqualToString:@"carPlayUIReady"] ||
+                      [reason isEqualToString:@"prefsChanged"]);
+    if (!forceSend && gLastSentAttachMetrics && [metrics isEqualToString:gLastSentAttachMetrics] &&
+        (now - gLastSentAttachTime) < 1.0) {
+        return;
+    }
+    gLastSentAttachMetrics = [metrics copy];
+    gLastSentAttachTime = now;
     CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_ATTACH (%@): %@", reason, metrics);
     CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", metrics]);
 }
@@ -474,8 +502,7 @@ static void CAStartCarPlayAppUDPListener(void) {
         if (fd < 0) return;
         int yes = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        CASetSocketNonBlockingSafe(fd);
 
         struct sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
@@ -488,28 +515,37 @@ static void CAStartCarPlayAppUDPListener(void) {
             return;
         }
         gCPListenFD = fd;
-        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, dispatch_get_main_queue());
+        gCPUDPQueue = dispatch_queue_create("com.carair.carplay.udp", DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, gCPUDPQueue);
         dispatch_source_set_event_handler(src, ^{
             char buf[1536];
-            while (1) {
+            for (int iter = 0; iter < 32; iter++) {
                 struct sockaddr_in peer;
                 socklen_t plen = sizeof(peer);
-                ssize_t n = recvfrom(gCPListenFD, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&peer, &plen);
+                ssize_t n = recvfrom(gCPListenFD, buf, sizeof(buf) - 1, MSG_DONTWAIT, (struct sockaddr *)&peer, &plen);
                 if (n <= 0) break;
                 buf[n] = '\0';
                 NSString *msg = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
                 if (!msg.length) continue;
 
                 if ([msg hasPrefix:@"SB_STATE|"]) {
+                    BOOL vis = gSBOverlayVisible;
+                    BOOL spl = gSBSplitActive;
                     for (NSString *p in [[msg substringFromIndex:9] componentsSeparatedByString:@"|"]) {
-                        if ([p hasPrefix:@"visible="]) gSBOverlayVisible = [[p substringFromIndex:8] boolValue];
-                        else if ([p hasPrefix:@"split="]) gSBSplitActive = [[p substringFromIndex:6] boolValue];
+                        if ([p hasPrefix:@"visible="]) vis = [[p substringFromIndex:8] boolValue];
+                        else if ([p hasPrefix:@"split="]) spl = [[p substringFromIndex:6] boolValue];
                     }
-                    CAUpdateDockSplitButtonHighlight();
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        gSBOverlayVisible = vis;
+                        gSBSplitActive = spl;
+                        CAUpdateDockSplitButtonHighlight();
+                    });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    if (gCurrentDashboard) {
-                        CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
-                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (gCurrentDashboard) {
+                            CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
+                        }
+                    });
                 } else if ([msg hasPrefix:@"HU_SIM|"]) {
                     // Commands arriving from the Windows PC CarPlay Head-Unit Emulator over USB -> routed THROUGH real CarPlay.app!
                     NSArray<NSString *> *parts = [msg componentsSeparatedByString:@"|"];
@@ -519,7 +555,9 @@ static void CAStartCarPlayAppUDPListener(void) {
                         : @"0.0,0.0,582.0,360.0|640.0,360.0|1|1|HEADUNIT_USB_SIM";
 
                     if ([sub isEqualToString:@"HELLO"]) {
-                        CAReconcileCarPlayApplicationLibrary(nil);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            CAReconcileCarPlayApplicationLibrary(nil);
+                        });
                         CALogInfo(@"CARPLAY", @"[PC HEAD-UNIT] Connected to real com.apple.CarPlayApp (pid=%d)! Forwarding CP_ATTACH to SpringBoard.", getpid());
                         CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", simMetrics]);
                     } else if ([sub isEqualToString:@"TAP_ICON"] && parts.count >= 3) {
@@ -539,13 +577,13 @@ static void CAStartCarPlayAppUDPListener(void) {
                     NSString *ack = [NSString stringWithFormat:@"HU_OK|pid=%d|apps=%lu",
                                      getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count];
                     NSData *ackData = [ack dataUsingEncoding:NSUTF8StringEncoding];
-                    sendto(gCPListenFD, ackData.bytes, ackData.length, 0, (const struct sockaddr *)&peer, plen);
+                    sendto(gCPListenFD, ackData.bytes, ackData.length, MSG_DONTWAIT, (const struct sockaddr *)&peer, plen);
                 }
             }
         });
         dispatch_resume(src);
         gCPListenSource = src;
-        CALogInfo(@"IPC", @"CarPlay.app UDP command listener ready on 127.0.0.1:49723");
+        CALogInfo(@"IPC", @"CarPlay.app UDP command listener ready on 127.0.0.1:49723 (bg serial queue + MSG_DONTWAIT)");
     });
 }
 
@@ -1025,7 +1063,7 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.0.5 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.0.6 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

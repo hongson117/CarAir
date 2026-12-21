@@ -8,6 +8,7 @@
 @property (nonatomic, assign) BOOL dockOnRightEdge;
 @property (nonatomic, weak) UIWindow *hostTightWindow;
 @property (nonatomic, assign) CGSize externalScreenSize;
+@property (nonatomic, assign) CGRect externalVisibleRect;
 
 - (CGSize)preferredUnscaledSize;
 - (void)applyTelemetry:(CAWazeTelemetryState *)state;

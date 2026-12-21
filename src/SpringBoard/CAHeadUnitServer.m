@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <fcntl.h>
@@ -59,8 +60,7 @@ static const CGFloat kCAHeadUnitDockW  = 58.0;
         }
         int yes = 1;
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        ioctl(fd, FIONBIO, &yes);
 
         struct sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
@@ -479,12 +479,10 @@ static BOOL CASendAllBytes(int fd, const void *buf, size_t len) {
         int cfd = accept(self.listenFD, (struct sockaddr *)&clientAddr, &len);
         if (cfd < 0) break;
 
-        // CRITICAL ON DARWIN/BSD: accepted sockets inherit O_NONBLOCK from listenFD!
-        // Clear O_NONBLOCK so recv() honors SO_RCVTIMEO and send() delivers full 1280x720 JPEGs!
-        int cflags = fcntl(cfd, F_GETFL, 0);
-        if (cflags >= 0) {
-            fcntl(cfd, F_SETFL, cflags & ~O_NONBLOCK);
-        }
+        // CRITICAL ON DARWIN/BSD: accepted sockets inherit SS_NBIO from listenFD!
+        // Clear non-blocking mode via ioctl(FIONBIO, 0) so recv() honors SO_RCVTIMEO and send() delivers full JPEGs!
+        int zero = 0;
+        ioctl(cfd, FIONBIO, &zero);
         int one = 1;
         setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -654,7 +652,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             [appsArr addObject:@{ @"bid" : e.bundleID ?: @"", @"name" : e.displayName ?: @"" }];
         }
         statusDict = @{
-            @"version" : @"2.0.5",
+            @"version" : @"2.0.6",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),

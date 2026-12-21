@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <fcntl.h>
 
 static NSUncaughtExceptionHandler *gPrevExceptionHandler = NULL;
@@ -41,8 +42,9 @@ static void CASendUDPLogToSpringBoard(NSString *payload) {
     dispatch_once(&onceToken, ^{
         sSock = socket(AF_INET, SOCK_DGRAM, 0);
         if (sSock >= 0) {
-            int flags = fcntl(sSock, F_GETFL, 0);
-            if (flags >= 0) fcntl(sSock, F_SETFL, flags | O_NONBLOCK);
+            int one = 1;
+            ioctl(sSock, FIONBIO, &one);
+            setsockopt(sSock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             memset(&sAddr, 0, sizeof(sAddr));
             sAddr.sin_family = AF_INET;
             sAddr.sin_port = htons(49721);
@@ -54,7 +56,7 @@ static void CASendUDPLogToSpringBoard(NSString *payload) {
     if (data.length > 1400) {
         data = [data subdataWithRange:NSMakeRange(0, 1400)];
     }
-    sendto(sSock, data.bytes, data.length, 0, (const struct sockaddr *)&sAddr, sizeof(sAddr));
+    sendto(sSock, data.bytes, data.length, MSG_DONTWAIT, (const struct sockaddr *)&sAddr, sizeof(sAddr));
 }
 
 NSString *CALogFilePath(void) {

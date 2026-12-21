@@ -5,6 +5,7 @@
 #import <objc/message.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
@@ -23,8 +24,9 @@ static void CAEnsureClientUDPSocket(void) {
     dispatch_once(&onceToken, ^{
         gClientUDPSock = socket(AF_INET, SOCK_DGRAM, 0);
         if (gClientUDPSock >= 0) {
-            int flags = fcntl(gClientUDPSock, F_GETFL, 0);
-            if (flags >= 0) fcntl(gClientUDPSock, F_SETFL, flags | O_NONBLOCK);
+            int one = 1;
+            ioctl(gClientUDPSock, FIONBIO, &one);
+            setsockopt(gClientUDPSock, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             memset(&gSBAddr, 0, sizeof(gSBAddr));
             gSBAddr.sin_family = AF_INET;
             gSBAddr.sin_port = htons(49721);
@@ -39,7 +41,7 @@ static void CASendUDPToSpringBoard(NSString *msg) {
     if (gClientUDPSock < 0) return;
     NSData *d = [msg dataUsingEncoding:NSUTF8StringEncoding];
     if (d.length > 1400) d = [d subdataWithRange:NSMakeRange(0, 1400)];
-    sendto(gClientUDPSock, d.bytes, d.length, 0, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
+    sendto(gClientUDPSock, d.bytes, d.length, MSG_DONTWAIT, (const struct sockaddr *)&gSBAddr, sizeof(gSBAddr));
 }
 
 static NSString *CASanitizeField(NSString *s) {
@@ -710,7 +712,7 @@ static void CAInstallWazeModCompatibleHooks(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.0.5 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.0.6 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, wirelessAirPlayGuard=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

@@ -19,7 +19,7 @@
     [[CAIPCBridge shared] start];
     [[CACarPlayManager shared] start];
     [[CAHeadUnitServer shared] start];
-    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.0.5 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wirelessAutoResume=%d).",
+    CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.0.6 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, wazeBubble=%d, wirelessAutoResume=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -211,7 +211,7 @@ static CRCarPlayAppPolicy *CAApplySBBridgedCarPlayPolicy(CRCarPlayAppPolicy *pol
         CALogInstallCrashAndMemoryMonitors(@"SpringBoard");
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
-        CALogInfo(@"BOOT", @"CarAirSB v2.0.5 initialized SpringBoard UIRootSceneWindow host + USB PC Head-Unit server.");
+        CALogInfo(@"BOOT", @"CarAirSB v2.0.6 initialized SpringBoard UIRootSceneWindow host + USB PC Head-Unit server.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{
