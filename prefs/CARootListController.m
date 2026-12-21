@@ -3,6 +3,7 @@
 #import "CALogViewerViewController.h"
 #import <QuartzCore/QuartzCore.h>
 #import <Preferences/PSSpecifier.h>
+#import <Preferences/PSViewController.h>
 #import "CAPrefs.h"
 #import "CALogger.h"
 #import "CARootPath.h"
@@ -19,14 +20,6 @@ extern char **environ;
 @interface LSApplicationProxy_CAPrefs : NSObject
 + (instancetype)applicationProxyForIdentifier:(NSString *)identifier;
 - (NSString *)localizedName;
-@end
-
-@interface NSObject (CAPrefsPSController)
-- (id)rootController;
-- (void)setRootController:(id)rc;
-- (void)setParentController:(id)pc;
-- (void)setSpecifier:(id)spec;
-- (void)pushController:(id)controller animate:(BOOL)animate;
 @end
 
 @interface CARootListController ()
@@ -260,7 +253,7 @@ extern char **environ;
 
     Class crSettingsCls = NSClassFromString(@"CRSettingsController");
     if (crSettingsCls) {
-        UIViewController *vc = [[crSettingsCls alloc] init];
+        PSViewController *vc = [[crSettingsCls alloc] init];
         if (vc) {
             if ([vc respondsToSelector:@selector(setRootController:)] && [self respondsToSelector:@selector(rootController)]) {
                 [vc setRootController:[self rootController]];
@@ -271,11 +264,7 @@ extern char **environ;
             if (specifier && [vc respondsToSelector:@selector(setSpecifier:)]) {
                 [vc setSpecifier:specifier];
             }
-            if ([self respondsToSelector:@selector(pushController:animate:)]) {
-                [self pushController:vc animate:YES];
-            } else {
-                [self.navigationController pushViewController:vc animated:YES];
-            }
+            [self pushController:vc animate:YES];
             return;
         }
     }
