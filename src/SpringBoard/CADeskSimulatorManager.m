@@ -395,7 +395,7 @@
     bubble.dockOnRightEdge = YES;
     __weak typeof(self) weakSelf = self;
     bubble.onSingleTap = ^{
-        [weakSelf.deskWorkspace focusOrSplitWithPreferredMapApp];
+        [weakSelf.deskWorkspace presentInlineAppPickerMenu];
     };
     [stage addSubview:bubble];
     self.deskWazeBubble = bubble;
@@ -405,8 +405,21 @@
     [win makeKeyAndVisible];
     self.simulatorWindow = win;
 
-    [workspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
-                                 right:[CAPrefs shared].rightBundleID];
+    // Mirror active CarPlay workspace mode (or persisted lastWorkspaceMode) instead of always forcing 2-Screen Split!
+    CASplitWorkspaceViewController *carWS = [CACarPlayManager shared].carWorkspace;
+    if (carWS && [CACarPlayManager shared].isConnectedToExternalCarPlay && [CACarPlayManager shared].isOverlayVisible) {
+        if (carWS.mode == CAWorkspaceModeSingleApp && carWS.activeSingleBundleID.length) {
+            [workspace openSingleApp:carWS.activeSingleBundleID];
+        } else {
+            [workspace openSplitScreenWithLeft:(carWS.leftBundleID ?: [CAPrefs shared].leftBundleID)
+                                         right:(carWS.rightBundleID ?: [CAPrefs shared].rightBundleID)];
+        }
+    } else if ([CAPrefs shared].restoreLastLayout && [CAPrefs shared].lastWorkspaceMode == 1) {
+        [workspace openSingleApp:([CAPrefs shared].lastSingleBundleID ?: [CAPrefs shared].leftBundleID)];
+    } else {
+        [workspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
+                                     right:[CAPrefs shared].rightBundleID];
+    }
     [self syncDeskBubbleVisibility];
 
     if ([CAPrefs shared].wazeKeepAliveBackground) {
@@ -519,7 +532,10 @@
     [self.deskWazeBubble removeFromSuperview];
     self.deskWazeBubble = nil;
 
-    [self.deskWorkspace teardownAllHostedScenesAndRestore:YES];
+    CASplitWorkspaceViewController *closingWS = self.deskWorkspace;
+    BOOL carActive = ([CACarPlayManager shared].isConnectedToExternalCarPlay &&
+                      [CACarPlayManager shared].carWorkspace != nil);
+    [self.deskWorkspace teardownAllHostedScenesAndRestore:!carActive];
     self.deskWorkspace = nil;
 
     self.simulatorWindow.hidden = YES;
@@ -532,7 +548,10 @@
     self.presentingSimulator = NO;
     [[CAPrefs shared] updateValue:@NO forKey:@"deskSimulatorEnabled"];
     [self updateFloatingPillVisibility];
-    CALogInfo(@"CARPLAY", @"Dismissed CarAir Desk Simulator and restored hosted scenes to iPhone.");
+    if (carActive && closingWS) {
+        [[CACarPlayManager shared] applyWorkspaceStateFromDeskSimulator:closingWS];
+    }
+    CALogInfo(@"CARPLAY", @"Dismissed CarAir Desk Simulator (syncedToCar=%d).", carActive);
 }
 
 #pragma mark - Hardware Compositor Screenshot Capture

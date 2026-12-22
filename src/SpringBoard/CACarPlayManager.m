@@ -147,7 +147,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.1";
+    NSString * const kExpectedVer = @"2.4.2";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -451,9 +451,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)syncMapBackgroundKeepAlive {
     NSString *desiredMap = (self.carWorkspace ? [self.carWorkspace preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID);
-    BOOL bubbleNeedsLiveGPS = self.isConnectedToExternalCarPlay && (self.carRootWindow != nil) && [self shouldShowCarBubbleNow];
-    BOOL shouldKeep = [CAPrefs shared].enabled && (self.carWorkspace != nil) &&
-                      (bubbleNeedsLiveGPS || [CAPrefs shared].wazeKeepAliveBackground);
+    // CRITICAL: Never cold-launch or re-foreground Waze/Google Maps behind the user's back when switching to 1-Screen!
+    // Proven on iOS 16.7.12 logs (13:46:23 -> 13:46:49): Waze/G.Maps already stream live GPS speed + limits in normal
+    // 0%-GPU iOS background (backgrounding=1) via CarAirClient's allowsBackgroundLocationUpdates=YES.
+    // Only use explicit foreground headless keep-alive if the user explicitly enabled wazeKeepAliveBackground!
+    BOOL shouldKeep = [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground &&
+                      self.overlayVisible && (self.carWorkspace != nil);
 
     if (self.activeKeepAliveMapBid.length &&
         (!shouldKeep || ![self.activeKeepAliveMapBid isEqualToString:desiredMap])) {
@@ -464,6 +467,32 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         self.activeKeepAliveMapBid = desiredMap;
         [[CAAppLauncher shared] setHeadlessBubbleGPSActive:YES forMapBundleID:desiredMap];
     }
+}
+
+- (void)applyWorkspaceStateFromDeskSimulator:(CASplitWorkspaceViewController *)deskWS {
+    if (!deskWS || !self.isConnectedToExternalCarPlay || !self.carRootWindow || !self.carWorkspace) return;
+    if (deskWS.mode == CAWorkspaceModeSingleApp && deskWS.activeSingleBundleID.length) {
+        self.overlayVisible = YES;
+        [self syncCarRootWindowVisibility];
+        if (deskWS.isCinemaFullscreenActive) {
+            [self.carWorkspace openCinemaFullscreenWithApp:deskWS.activeSingleBundleID];
+        } else {
+            [self.carWorkspace openSingleApp:deskWS.activeSingleBundleID];
+        }
+        CALogInfo(@"CARPLAY", @"[DESK->CAR SYNC] Synced VF8 CarPlay workspace to 1-Screen (%@).", deskWS.activeSingleBundleID);
+    } else if (deskWS.mode == CAWorkspaceModeSplitScreen) {
+        self.overlayVisible = YES;
+        [self syncCarRootWindowVisibility];
+        [self.carWorkspace openSplitScreenWithLeft:deskWS.leftBundleID right:deskWS.rightBundleID];
+        CALogInfo(@"CARPLAY", @"[DESK->CAR SYNC] Synced VF8 CarPlay workspace to 2-Screen (%@ + %@).",
+                  deskWS.leftBundleID, deskWS.rightBundleID);
+    } else if (deskWS.mode == CAWorkspaceModeHomeGrid) {
+        [self handleCarPlayHomeOrHide];
+        return;
+    }
+    [self syncCarRootWindowVisibility];
+    [self snapshotActiveSessionForWirelessResume];
+    [self broadcastStateToCarPlayApp];
 }
 
 - (void)updateAutoDimPhoneState {
@@ -739,8 +768,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                 if (!strongSelf.overlayVisible) {
                     strongSelf.overlayVisible = YES;
                     [strongSelf syncCarRootWindowVisibility];
+                    [strongSelf.carWorkspace openSingleApp:[strongSelf.carWorkspace preferredMapBundleID]];
+                } else {
+                    // Never hijack 1-Screen into 2-Screen on an accidental bubble brush — open the Quick Picker instead!
+                    [strongSelf.carWorkspace presentInlineAppPickerMenu];
                 }
-                [strongSelf.carWorkspace focusOrSplitWithPreferredMapApp];
                 [strongSelf snapshotActiveSessionForWirelessResume];
                 [strongSelf broadcastStateToCarPlayApp];
             };
@@ -827,10 +859,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         [self.carWorkspace.view layoutIfNeeded];
     }
 
-    // Wireless CarPlay Auto-Resume within 90s OR Auto-Open Split on Connect (guarded by Boot Crash-Loop Watchdog)
+    // Wireless CarPlay Auto-Resume within 300s OR Auto-Open respecting user's persisted 1-Screen / 2-Screen mode!
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     if (isNewWorkspace && !self.bootAutoOpenSuppressed) {
-        if ([CAPrefs shared].wirelessAutoResume && self.savedOverlayVisible && (now - self.savedSnapshotAt) <= 90.0) {
+        if ([CAPrefs shared].wirelessAutoResume && self.savedOverlayVisible && (now - self.savedSnapshotAt) <= 300.0) {
             self.overlayVisible = YES;
             [self syncCarRootWindowVisibility];
             if (self.savedMode == CAWorkspaceModeSplitScreen) {
@@ -844,10 +876,16 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         } else if (carCAD != nil && [CAPrefs shared].autoOpenSplitOnConnect) {
             self.overlayVisible = YES;
             [self syncCarRootWindowVisibility];
-            CALogInfo(@"CARPLAY", @"[AUTO-SPLIT] Auto-opening Split-Screen on CarPlay connect: %@ + %@",
-                      [CAPrefs shared].leftBundleID, [self.carWorkspace preferredMapBundleID]);
-            [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
-                                                 right:[self.carWorkspace preferredMapBundleID]];
+            if ([CAPrefs shared].restoreLastLayout && [CAPrefs shared].lastWorkspaceMode == 1) {
+                NSString *singleBid = [CAPrefs shared].lastSingleBundleID ?: [CAPrefs shared].leftBundleID;
+                CALogInfo(@"CARPLAY", @"[AUTO-OPEN] Restoring persisted 1-Screen mode on CarPlay connect: %@", singleBid);
+                [self.carWorkspace openSingleApp:singleBid];
+            } else {
+                CALogInfo(@"CARPLAY", @"[AUTO-SPLIT] Auto-opening Split-Screen on CarPlay connect: %@ + %@",
+                          [CAPrefs shared].leftBundleID, [self.carWorkspace preferredMapBundleID]);
+                [self.carWorkspace openSplitScreenWithLeft:[CAPrefs shared].leftBundleID
+                                                     right:[self.carWorkspace preferredMapBundleID]];
+            }
         }
     }
 

@@ -735,6 +735,7 @@
 
     self.activeSingleBundleID = bundleID;
     self.mode = CAWorkspaceModeSingleApp;
+    [[CAPrefs shared] saveLastWorkspaceMode:1 singleBundleID:bundleID];
     self.cinemaFullscreenActive = wantCinema;
     self.leftPane.cinemaLandscapeFullscreen = wantCinema;
     self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
@@ -809,6 +810,7 @@
     self.mode = CAWorkspaceModeSplitScreen;
 
     [[CAPrefs shared] saveLastActiveSplitLeft:lBid right:rBid];
+    [[CAPrefs shared] saveLastWorkspaceMode:2 singleBundleID:nil];
 
     self.homeGridContainer.hidden = YES;
     self.leftPane.hidden = NO;
@@ -819,9 +821,15 @@
         [self.view bringSubviewToFront:self.onCarKeyboard];
     }
 
+    // Stagger cold-launch of 2nd pane (e.g. Waze Swift Regex boot) when BOTH panes are cold-launching
+    // so A11 CPU contention doesn't trigger iOS 16.95s scene-create watchdog (0x8BADF00D)!
+    BOOL leftWarm = ([[CAAppLauncher shared] existingPhoneSceneForBundleID:lBid] != nil);
+    BOOL rightWarm = ([[CAAppLauncher shared] existingPhoneSceneForBundleID:rBid] != nil);
+    NSTimeInterval rightDelay = (!leftWarm && !rightWarm) ? 0.95 : 0.18;
+
     [self layoutWorkspaceAnimated:NO];
     [self.leftPane loadAppWithBundleID:lBid];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(rightDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.mode == CAWorkspaceModeSplitScreen) {
             [self.rightPane loadAppWithBundleID:rBid];
         }

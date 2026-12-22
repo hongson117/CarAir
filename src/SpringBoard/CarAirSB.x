@@ -249,7 +249,7 @@ static void CAInstallPostLockRenderUnblankGuard(void) {
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
         CAInstallPostLockRenderUnblankGuard();
-        CALogInfo(@"BOOT", @"CarAirSB v2.4.1 initialized SpringBoard UIRootSceneWindow host + VF8 UIScreen Taskbar Restore + CarPlay Process Auto-Sync.");
+        CALogInfo(@"BOOT", @"CarAirSB v2.4.2 initialized SpringBoard UIRootSceneWindow host + VF8 UIScreen Taskbar + Clean 1-Screen Mode Sync.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{

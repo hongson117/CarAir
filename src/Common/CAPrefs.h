@@ -37,6 +37,8 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, readonly) CGFloat contentScale;
 @property (nonatomic, copy, readonly) NSString *leftBundleID;
 @property (nonatomic, copy, readonly) NSString *rightBundleID;
+@property (nonatomic, readonly) NSInteger lastWorkspaceMode; // 1 = Single-App, 2 = Split-Screen
+@property (nonatomic, copy, readonly) NSString *lastSingleBundleID;
 @property (nonatomic, copy, readonly) NSString *preferredCinemaBundleID;
 @property (nonatomic, readonly) BOOL autoCinemaFullscreenSingleApp;
 @property (nonatomic, readonly) NSInteger defaultCinemaZoomMode; // 0 = Fit 100%, 1 = Fill 115%, 2 = Ultra 128%, 3 = Portrait
@@ -53,6 +55,7 @@ extern NSString * const kCAPrefsChangedNotification;
 - (void)selectPreferredMapBundleID:(NSString *)mapBundleID;
 - (void)selectPreferredCinemaBundleID:(NSString *)cinemaBundleID;
 - (void)saveLastActiveSplitLeft:(NSString *)leftBid right:(NSString *)rightBid;
+- (void)saveLastWorkspaceMode:(NSInteger)mode singleBundleID:(NSString *)singleBid;
 - (BOOL)shouldShowBubbleForOverlayVisible:(BOOL)overlayVisible
                             workspaceMode:(NSInteger)mode
                            singleBundleID:(NSString *)singleBid;

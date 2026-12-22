@@ -34,6 +34,8 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, readwrite) CGFloat contentScale;
 @property (nonatomic, copy, readwrite) NSString *leftBundleID;
 @property (nonatomic, copy, readwrite) NSString *rightBundleID;
+@property (nonatomic, readwrite) NSInteger lastWorkspaceMode;
+@property (nonatomic, copy, readwrite) NSString *lastSingleBundleID;
 @property (nonatomic, copy, readwrite) NSString *preferredCinemaBundleID;
 @property (nonatomic, readwrite) BOOL autoCinemaFullscreenSingleApp;
 @property (nonatomic, readwrite) NSInteger defaultCinemaZoomMode;
@@ -289,6 +291,14 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.rightBundleID = ([right isKindOfClass:[NSString class]] && right.length > 0)
         ? right : self.preferredMapBundleID;
 
+    NSNumber *lMode = dict[@"lastWorkspaceMode"];
+    NSInteger lm = (lMode != nil) ? lMode.integerValue : 2;
+    self.lastWorkspaceMode = (lm == 1) ? 1 : 2;
+
+    NSString *lSingle = dict[@"lastSingleBundleID"];
+    self.lastSingleBundleID = ([lSingle isKindOfClass:[NSString class]] && lSingle.length > 0)
+        ? lSingle : self.leftBundleID;
+
     NSString *prefCinema = dict[@"preferredCinemaBundleID"];
     self.preferredCinemaBundleID = ([prefCinema isKindOfClass:[NSString class]] && prefCinema.length > 0)
         ? prefCinema : @"com.google.ios.youtube";
@@ -374,6 +384,23 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     }
     [dict writeToFile:path atomically:YES];
     [self reload];
+}
+
+- (void)saveLastWorkspaceMode:(NSInteger)mode singleBundleID:(NSString *)singleBid {
+    if (!self.restoreLastLayout) return;
+    NSInteger normMode = (mode == 1) ? 1 : 2;
+    NSString *cleanSingle = (singleBid.length > 0) ? singleBid : self.lastSingleBundleID;
+    if (normMode == self.lastWorkspaceMode &&
+        (!singleBid.length || [cleanSingle isEqualToString:self.lastSingleBundleID])) {
+        return;
+    }
+    self.lastWorkspaceMode = normMode;
+    if (cleanSingle.length) self.lastSingleBundleID = cleanSingle;
+    NSString *path = [CAPrefs prefsPath];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
+    dict[@"lastWorkspaceMode"] = @(normMode);
+    if (cleanSingle.length) dict[@"lastSingleBundleID"] = cleanSingle;
+    [dict writeToFile:path atomically:YES];
 }
 
 - (void)applyRemoteSyncEnabled:(BOOL)enabled audioMix:(BOOL)audioMix forcePhone:(BOOL)forcePhone verbose:(BOOL)verbose {
