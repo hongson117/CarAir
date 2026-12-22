@@ -13,6 +13,8 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <notify.h>
+#include <signal.h>
+#include <math.h>
 #include <unistd.h>
 
 static BOOL CARootWindowCanShowWhileLocked(__unused id self, __unused SEL _cmd) {
@@ -59,6 +61,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign, readwrite) CGRect currentFullScreenFrame;
 @property (nonatomic, assign, readwrite) CGSize currentFullScreenSize;
 @property (nonatomic, copy) NSString *currentScreenID;
+@property (nonatomic, copy) NSString *verifiedCarPlayProcessVersion;
+@property (nonatomic, assign) int verifiedCarPlayProcessPID;
 @property (nonatomic, assign) BOOL userAllowedAppleMusicThisSession;
 @property (nonatomic, assign) int carPlayActiveNotifyToken;
 @property (nonatomic, assign) int appleMusicAllowedNotifyToken;
@@ -133,6 +137,53 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     if (fullFrame.size.width >= 200.0 && fullFrame.size.height >= 160.0) {
         self.currentFullScreenFrame = fullFrame;
     }
+}
+
+- (void)noteCarPlayProcessVersion:(NSString *)version pid:(int)pid {
+    if (!version.length) return;
+    self.verifiedCarPlayProcessVersion = version;
+    self.verifiedCarPlayProcessPID = pid;
+    CALogInfo(@"CARPLAY", @"Verified com.apple.CarPlayApp live dylib version=%@ (pid=%d).", version, pid);
+}
+
+- (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
+    NSString * const kExpectedVer = @"2.4.1";
+    Class pmCls = NSClassFromString(@"FBProcessManager");
+    if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
+    NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
+    if (!procs.count) return;
+
+    for (FBProcess *p in procs) {
+        if (!p.isRunning || p.pid <= 1) continue;
+        if ([self.verifiedCarPlayProcessVersion isEqualToString:kExpectedVer] &&
+            self.verifiedCarPlayProcessPID == p.pid) {
+            return;
+        }
+        CALogWarn(@"BOOT", @"[UPGRADE-SYNC] Restarting stale com.apple.CarPlayApp (pid=%d, reportedVer=%@ -> expected=%@) so updated CarAirCarPlay.dylib loads immediately!",
+                  p.pid, self.verifiedCarPlayProcessVersion ?: @"<old>", kExpectedVer);
+        int stalePid = p.pid;
+        kill(stalePid, SIGTERM);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (kill(stalePid, 0) == 0) {
+                kill(stalePid, SIGKILL);
+            }
+        });
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if ([self resolveExternalCarPlayCADisplayWithHint:nil resolvedKey:nil] != nil) {
+            SEL launchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
+            if ([[UIApplication sharedApplication] respondsToSelector:launchSel]) {
+                ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)([UIApplication sharedApplication], launchSel, @"com.apple.CarPlayApp", NO);
+            }
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
+        });
+    });
 }
 
 - (void)syncAppleMusicGuardDarwinState {
@@ -227,8 +278,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                                  selector:@selector(handleSystemMemoryWarning)
                                                      name:UIApplicationDidReceiveMemoryWarningNotification
                                                    object:nil];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self ensureFreshCarPlayProcessOnUpgradeIfNeeded];
         });
     });
 }
@@ -562,6 +616,39 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             : CGRectMake(58.0, 0, fullSize.width - 58.0, fullSize.height);
     }
 
+    // SpringBoard-side Taskbar Reservation Guard: even if CarPlay.app sent an un-inset viewArea frame
+    // (e.g. {194.7, 21.3, 436.7, 322.0} on VinFast VF8), ALWAYS preserve the 45pt/58pt CarPlay Taskbar in 1-Screen & 2-Screen!
+    if (![screenID isEqualToString:@"HEADUNIT_USB_SIM"]) {
+        CGRect fullF = self.currentFullScreenFrame;
+        if (fullF.size.width < 200.0 || fullF.size.height < 160.0 ||
+            (fabs(fullF.origin.x) < 0.5 && fabs(fullF.origin.y) < 0.5 &&
+             (contentFrame.origin.x > 30.0 || contentFrame.origin.y > 12.0) &&
+             fabs(contentFrame.size.width - fullF.size.width) < 6.0 &&
+             fabs(contentFrame.size.height - fullF.size.height) < 6.0)) {
+            fullF = CGRectMake(contentFrame.origin.x, contentFrame.origin.y,
+                               MAX(contentFrame.size.width, fullF.size.width),
+                               MAX(contentFrame.size.height, fullF.size.height));
+            self.currentFullScreenFrame = fullF;
+        }
+        CGFloat leftGap   = contentFrame.origin.x - fullF.origin.x;
+        CGFloat rightGap  = CGRectGetMaxX(fullF) - CGRectGetMaxX(contentFrame);
+        CGFloat topGap    = contentFrame.origin.y - fullF.origin.y;
+        CGFloat bottomGap = CGRectGetMaxY(fullF) - CGRectGetMaxY(contentFrame);
+        CGFloat maxGap = MAX(MAX(leftGap, rightGap), MAX(topGap, bottomGap));
+        if (maxGap < 36.0 && fullF.size.width >= 240.0) {
+            CGFloat dockW = (fullF.size.height < 400.0) ? 45.0 : 58.0;
+            if (dockRight) {
+                contentFrame = CGRectMake(fullF.origin.x, fullF.origin.y,
+                                          MAX(150.0, fullF.size.width - dockW), fullF.size.height);
+            } else {
+                contentFrame = CGRectMake(fullF.origin.x + dockW, fullF.origin.y,
+                                          MAX(150.0, fullF.size.width - dockW), fullF.size.height);
+            }
+            CALogWarn(@"CARPLAY", @"[TASKBAR-GUARD] Enforced %.1fpt CarPlay Taskbar reservation inside %@ -> contentFrame=%@",
+                      dockW, NSStringFromCGRect(fullF), NSStringFromCGRect(contentFrame));
+        }
+    }
+
     self.currentContentFrame = contentFrame;
     self.currentFullScreenSize = fullSize;
     self.isDockOnRight = dockRight;
@@ -609,16 +696,18 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
             rootWin.layer.masksToBounds = YES;
 
             if (rootWin.bounds.size.width > 200.0 && rootWin.bounds.size.height > 160.0) {
-                fullSize.width = MIN(fullSize.width, rootWin.bounds.size.width);
-                fullSize.height = MIN(fullSize.height, rootWin.bounds.size.height);
+                CGRect winB = rootWin.bounds;
+                fullSize.width = MIN(fullSize.width, winB.size.width);
+                fullSize.height = MIN(fullSize.height, winB.size.height);
                 self.currentFullScreenSize = fullSize;
-                if (CGRectGetMaxX(contentFrame) > fullSize.width) {
-                    contentFrame.size.width = MAX(150.0, fullSize.width - contentFrame.origin.x);
-                }
-                if (CGRectGetMaxY(contentFrame) > fullSize.height) {
-                    contentFrame.size.height = MAX(150.0, fullSize.height - contentFrame.origin.y);
+                // CRITICAL: Clamp contentFrame against rootWin.bounds (640x360), NEVER against fullSize (437x322),
+                // because contentFrame has non-zero origin (e.g. x=239.7 on VinFast VF8 -> MaxX=631.4 <= 640.0)!
+                CGRect clippedCF = CGRectIntersection(contentFrame, winB);
+                if (!CGRectIsNull(clippedCF) && clippedCF.size.width >= 150.0 && clippedCF.size.height >= 150.0) {
+                    contentFrame = clippedCF;
                 }
                 self.currentContentFrame = contentFrame;
+                visRect = contentFrame;
             }
 
             // CRITICAL (CBSpringBoard16 ground truth): NEVER assign rootWin.rootViewController and NEVER mutate rootWin.frame!
@@ -677,16 +766,16 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                       resolvedKey);
         } else {
             if (self.carRootWindow.bounds.size.width > 200.0 && self.carRootWindow.bounds.size.height > 160.0) {
-                fullSize.width = MIN(fullSize.width, self.carRootWindow.bounds.size.width);
-                fullSize.height = MIN(fullSize.height, self.carRootWindow.bounds.size.height);
+                CGRect winB = self.carRootWindow.bounds;
+                fullSize.width = MIN(fullSize.width, winB.size.width);
+                fullSize.height = MIN(fullSize.height, winB.size.height);
                 self.currentFullScreenSize = fullSize;
-                if (CGRectGetMaxX(contentFrame) > fullSize.width) {
-                    contentFrame.size.width = MAX(150.0, fullSize.width - contentFrame.origin.x);
-                }
-                if (CGRectGetMaxY(contentFrame) > fullSize.height) {
-                    contentFrame.size.height = MAX(150.0, fullSize.height - contentFrame.origin.y);
+                CGRect clippedCF = CGRectIntersection(contentFrame, winB);
+                if (!CGRectIsNull(clippedCF) && clippedCF.size.width >= 150.0 && clippedCF.size.height >= 150.0) {
+                    contentFrame = clippedCF;
                 }
                 self.currentContentFrame = contentFrame;
+                visRect = contentFrame;
             }
             CGRect effF = [self effectiveCarWorkspaceFrame];
             if (!CGRectEqualToRect(self.carWorkspace.view.frame, effF)) {

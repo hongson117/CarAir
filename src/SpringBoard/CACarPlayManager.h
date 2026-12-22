@@ -18,6 +18,7 @@
 - (void)start;
 - (BOOL)hasActiveCarPlayOrHeadUnitSession;
 - (void)updateCurrentFullScreenFrame:(CGRect)fullFrame;
+- (void)noteCarPlayProcessVersion:(NSString *)version pid:(int)pid;
 - (void)noteUserExplicitlyOpenedAppleMusic;
 - (void)handleClientRequestedFullscreen:(BOOL)fullscreen forBundleID:(NSString *)bundleID;
 

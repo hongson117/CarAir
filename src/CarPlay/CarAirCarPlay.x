@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
+#include <math.h>
 #include <unistd.h>
 #import "CALogger.h"
 #import "CAPrefs.h"
@@ -150,9 +151,28 @@ static NSString *CABundleIDFromDashboardObject(id obj) {
     return nil;
 }
 
+static CGRect CARectInCarPlayScreenSpace(UIView *v, UIScreen *fallbackScr) {
+    if (!v) return CGRectZero;
+    UIWindow *w = v.window;
+    if (!w) return v.frame;
+    CGRect inWin = [v convertRect:v.bounds toView:nil];
+    UIScreen *scr = w.screen ?: fallbackScr;
+    if (scr && [w respondsToSelector:@selector(convertRect:toCoordinateSpace:)]) {
+        CGRect inScr = [w convertRect:inWin toCoordinateSpace:scr.coordinateSpace];
+        if (fabs(inScr.origin.x - inWin.origin.x) < 0.5 && fabs(inScr.origin.y - inWin.origin.y) < 0.5 &&
+            (fabs(w.frame.origin.x) > 1.0 || fabs(w.frame.origin.y) > 1.0)) {
+            inScr.origin.x += w.frame.origin.x;
+            inScr.origin.y += w.frame.origin.y;
+        }
+        return inScr;
+    }
+    return CGRectOffset(inWin, w.frame.origin.x, w.frame.origin.y);
+}
+
 static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
     DBDashboard *d = dash ?: CAResolveActiveDashboard();
-    CGRect fullBounds = CGRectMake(0, 0, 800, 480);
+    CGRect screenBounds = CGRectMake(0, 0, 800, 480);
+    CGRect fullBounds = screenBounds;
     CGRect contentFrame = CGRectMake(58, 0, 742, 480);
     BOOL dockRight = NO;
     BOOL wireless = NO;
@@ -173,7 +193,8 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             scr = [env screen];
         }
         if (scr && scr.bounds.size.width > 50 && scr.bounds.size.height > 50) {
-            fullBounds = scr.bounds;
+            screenBounds = scr.bounds;
+            fullBounds = screenBounds;
         }
 
         FBSDisplayConfiguration *dispCfg = [d respondsToSelector:@selector(displayConfiguration)]
@@ -183,7 +204,8 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
         }
         if (dispCfg) {
             if (dispCfg.bounds.size.width > 50 && dispCfg.bounds.size.height > 50) {
-                fullBounds = dispCfg.bounds;
+                screenBounds = dispCfg.bounds;
+                fullBounds = screenBounds;
             }
             SEL hwSel = NSSelectorFromString(@"hardwareIdentifier");
             if ([dispCfg respondsToSelector:hwSel]) {
@@ -202,68 +224,92 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
-        // Resolve true visible CarPlay viewArea (critical on VinFast VF8 where AirPlay stream is 640x360pt
-        // while the visible CarPlay widget viewArea on the 15.6" screen is 437x322pt!).
+        DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
+            ? [d rootViewController] : nil;
+        SEL leSel = NSSelectorFromString(@"layoutEngine");
+        id layoutEngine = (rootVC && [rootVC respondsToSelector:leSel])
+            ? ((id (*)(id, SEL))objc_msgSend)(rootVC, leSel) : nil;
+
+        // Resolve true visible CarPlay viewArea in UIScreen coordinates (e.g. {{194.7, 21.3}, {436.7, 322.0}} on VinFast VF8)
         CGRect visibleFullBounds = fullBounds;
         SEL vafSel = NSSelectorFromString(@"currentViewAreaFrame");
         if (env && [env respondsToSelector:vafSel]) {
             CGRect vaf = ((CGRect (*)(id, SEL))objc_msgSend)(env, vafSel);
             if (vaf.size.width >= 180.0 && vaf.size.height >= 160.0) {
-                CGRect clipped = CGRectIntersection(fullBounds, vaf);
+                CGRect clipped = CGRectIntersection(screenBounds, vaf);
+                if (!CGRectIsNull(clipped) && clipped.size.width >= 180.0 && clipped.size.height >= 160.0) {
+                    visibleFullBounds = clipped;
+                }
+            }
+        } else if (layoutEngine && [layoutEngine respondsToSelector:NSSelectorFromString(@"areaOfInterestWindowFrame")]) {
+            CGRect aoi = ((CGRect (*)(id, SEL))objc_msgSend)(layoutEngine, NSSelectorFromString(@"areaOfInterestWindowFrame"));
+            if (aoi.size.width >= 180.0 && aoi.size.height >= 160.0) {
+                CGRect clipped = CGRectIntersection(screenBounds, aoi);
                 if (!CGRectIsNull(clipped) && clipped.size.width >= 180.0 && clipped.size.height >= 160.0) {
                     visibleFullBounds = clipped;
                 }
             }
         }
 
+        // CRITICAL: DBRootStatusBarViewController lives inside its OWN separate DBStatusBarWindow ({194.7, 21.3, 45, 322})!
+        // [sbVC.view convertRect:bounds toView:nil] returns {0, 0, 45, 322} (window-local), NOT UIScreen coordinates!
+        // Always resolve sbFrame in true UIScreen coordinates via DBDashboardLayoutEngine / statusBarWindow.frame / screen coordinateSpace!
         CGRect sbFrame = CGRectZero;
         BOOL hasSBFrame = NO;
-        if ([d respondsToSelector:@selector(statusBarViewController)]) {
+        SEL sbWinFrameSel = NSSelectorFromString(@"statusBarWindowFrame");
+        if (layoutEngine && [layoutEngine respondsToSelector:sbWinFrameSel]) {
+            CGRect sbf = ((CGRect (*)(id, SEL))objc_msgSend)(layoutEngine, sbWinFrameSel);
+            if (sbf.size.width > 10.0 && sbf.size.height > 10.0) {
+                sbFrame = sbf;
+                hasSBFrame = YES;
+            }
+        }
+        if (!hasSBFrame && [d respondsToSelector:@selector(statusBarWindow)]) {
+            UIWindow *sbWin = [(id)d performSelector:@selector(statusBarWindow)];
+            if ([sbWin isKindOfClass:[UIWindow class]] && sbWin.frame.size.width > 10.0 && sbWin.frame.size.height > 10.0) {
+                sbFrame = sbWin.frame;
+                hasSBFrame = YES;
+            }
+        }
+        if (!hasSBFrame && [d respondsToSelector:@selector(statusBarViewController)]) {
             DBRootStatusBarViewController *sbVC = [d statusBarViewController];
             if (sbVC && sbVC.isViewLoaded && sbVC.view) {
-                CGRect sbf = sbVC.view.window
-                    ? [sbVC.view convertRect:sbVC.view.bounds toView:nil]
-                    : sbVC.view.frame;
+                CGRect sbf = CARectInCarPlayScreenSpace(sbVC.view, scr);
                 if (sbf.size.width > 10.0 && sbf.size.height > 10.0) {
                     sbFrame = sbf;
                     hasSBFrame = YES;
                 }
             }
         }
-
-        // Primary content frame source: DBDashboardRootViewController.contentView or homeViewController.view
-        // (proven on VinFast VF8 to return exact {45, 0, 391.7, 322.0} visible content viewport!).
-        BOOL gotContentFrame = NO;
-        DBDashboardRootViewController *rootVC = [d respondsToSelector:@selector(rootViewController)]
-            ? [d rootViewController] : nil;
-        SEL contentViewSel = NSSelectorFromString(@"contentView");
-        if (rootVC && [rootVC respondsToSelector:contentViewSel]) {
-            UIView *cv = ((id (*)(id, SEL))objc_msgSend)(rootVC, contentViewSel);
-            if ([cv isKindOfClass:[UIView class]] && cv.bounds.size.width >= 160.0 && cv.bounds.size.height >= 150.0) {
-                CGRect cf = cv.window ? [cv convertRect:cv.bounds toView:nil] : cv.frame;
-                if (cf.size.width >= 160.0 && cf.size.height >= 150.0 && !CGRectEqualToRect(cf, fullBounds)) {
-                    contentFrame = cf;
-                    gotContentFrame = YES;
-                }
-            }
+        if (hasSBFrame && fabs(sbFrame.origin.x) < 0.5 && fabs(sbFrame.origin.y) < 0.5 &&
+            (visibleFullBounds.origin.x > 10.0 || visibleFullBounds.origin.y > 10.0)) {
+            sbFrame.origin.x += visibleFullBounds.origin.x;
+            sbFrame.origin.y += visibleFullBounds.origin.y;
         }
 
+        // Primary content frame source: homeViewController.view FIRST (proven in v2.1 on VinFast VF8 to return
+        // exact 391.7x322.0 inset past the 45pt Left Taskbar!), falling back to rootVC.contentView + UIScreen sbFrame subtraction.
+        BOOL gotContentFrame = NO;
         SEL homeVCSel = NSSelectorFromString(@"homeViewController");
-        if (!gotContentFrame && rootVC && [rootVC respondsToSelector:homeVCSel]) {
+        if (rootVC && [rootVC respondsToSelector:homeVCSel]) {
             UIViewController *homeVC = ((id (*)(id, SEL))objc_msgSend)(rootVC, homeVCSel);
             if ([homeVC isKindOfClass:[UIViewController class]] && homeVC.isViewLoaded && homeVC.view) {
                 UIView *hv = homeVC.view;
                 CGRect hf = CGRectZero;
                 if (CGAffineTransformIsIdentity(hv.transform)) {
-                    hf = hv.window ? [hv convertRect:hv.bounds toView:nil] : hv.frame;
+                    hf = CARectInCarPlayScreenSpace(hv, scr);
                 } else if (hv.superview && hv.window) {
                     CGRect rawBounds = CGRectMake(hv.center.x - hv.bounds.size.width * 0.5,
                                                   hv.center.y - hv.bounds.size.height * 0.5,
                                                   hv.bounds.size.width,
                                                   hv.bounds.size.height);
-                    hf = [hv.superview convertRect:rawBounds toView:nil];
+                    CGRect inWin = [hv.superview convertRect:rawBounds toView:nil];
+                    UIScreen *tScr = hv.window.screen ?: scr;
+                    hf = (tScr && [hv.window respondsToSelector:@selector(convertRect:toCoordinateSpace:)])
+                        ? [hv.window convertRect:inWin toCoordinateSpace:tScr.coordinateSpace]
+                        : CGRectOffset(inWin, hv.window.frame.origin.x, hv.window.frame.origin.y);
                 }
-                if (hf.size.width >= 160.0 && hf.size.height >= 150.0) {
+                if (hf.size.width >= 160.0 && hf.size.height >= 150.0 && !CGRectEqualToRect(hf, screenBounds)) {
                     if (hasSBFrame && sbFrame.size.height > hf.size.height && sbFrame.size.height <= visibleFullBounds.size.height) {
                         hf.origin.y = sbFrame.origin.y;
                         hf.size.height = sbFrame.size.height;
@@ -274,10 +320,22 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
+        SEL contentViewSel = NSSelectorFromString(@"contentView");
+        if (!gotContentFrame && rootVC && [rootVC respondsToSelector:contentViewSel]) {
+            UIView *cv = ((id (*)(id, SEL))objc_msgSend)(rootVC, contentViewSel);
+            if ([cv isKindOfClass:[UIView class]] && cv.bounds.size.width >= 160.0 && cv.bounds.size.height >= 150.0) {
+                CGRect cf = CARectInCarPlayScreenSpace(cv, scr);
+                if (cf.size.width >= 160.0 && cf.size.height >= 150.0 && !CGRectEqualToRect(cf, screenBounds)) {
+                    contentFrame = cf;
+                    gotContentFrame = YES;
+                }
+            }
+        }
+
         SEL safeVafSel = NSSelectorFromString(@"currentSafeViewAreaFrame");
         if (!gotContentFrame && env && [env respondsToSelector:safeVafSel]) {
             CGRect svaf = ((CGRect (*)(id, SEL))objc_msgSend)(env, safeVafSel);
-            if (svaf.size.width >= 160.0 && svaf.size.height >= 150.0 && !CGRectEqualToRect(svaf, fullBounds)) {
+            if (svaf.size.width >= 160.0 && svaf.size.height >= 150.0 && !CGRectEqualToRect(svaf, screenBounds)) {
                 contentFrame = svaf;
                 gotContentFrame = YES;
             }
@@ -285,18 +343,22 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
 
         UIEdgeInsets insets = [d respondsToSelector:@selector(statusBarInsets)]
             ? [d statusBarInsets] : UIEdgeInsetsZero;
+        if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) &&
+            layoutEngine && [layoutEngine respondsToSelector:@selector(statusBarInsets)]) {
+            insets = [layoutEngine statusBarInsets];
+        }
         if (UIEdgeInsetsEqualToEdgeInsets(insets, UIEdgeInsetsZero) && hasSBFrame) {
-            if (sbFrame.size.width > 0 && sbFrame.size.width < visibleFullBounds.size.width * 0.28) {
-                if (sbFrame.origin.x <= visibleFullBounds.origin.x + 4.0) {
-                    insets.left = CGRectGetMaxX(sbFrame) - visibleFullBounds.origin.x;
+            if (sbFrame.size.width > 0 && sbFrame.size.width < visibleFullBounds.size.width * 0.30) {
+                if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(visibleFullBounds)) {
+                    insets.left = MAX(0.0, CGRectGetMaxX(sbFrame) - visibleFullBounds.origin.x);
                 } else {
-                    insets.right = CGRectGetMaxX(visibleFullBounds) - sbFrame.origin.x;
+                    insets.right = MAX(0.0, CGRectGetMaxX(visibleFullBounds) - sbFrame.origin.x);
                 }
-            } else if (sbFrame.size.height > 0 && sbFrame.size.height < visibleFullBounds.size.height * 0.28) {
-                if (sbFrame.origin.y <= visibleFullBounds.origin.y + 4.0) {
-                    insets.top = CGRectGetMaxY(sbFrame) - visibleFullBounds.origin.y;
+            } else if (sbFrame.size.height > 0 && sbFrame.size.height < visibleFullBounds.size.height * 0.30) {
+                if (CGRectGetMidY(sbFrame) <= CGRectGetMidY(visibleFullBounds)) {
+                    insets.top = MAX(0.0, CGRectGetMaxY(sbFrame) - visibleFullBounds.origin.y);
                 } else {
-                    insets.bottom = CGRectGetMaxY(visibleFullBounds) - sbFrame.origin.y;
+                    insets.bottom = MAX(0.0, CGRectGetMaxY(visibleFullBounds) - sbFrame.origin.y);
                 }
             }
         }
@@ -306,26 +368,22 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
         }
 
         CGRect insetFrame = UIEdgeInsetsInsetRect(visibleFullBounds, insets);
-        if (!gotContentFrame || CGRectEqualToRect(contentFrame, fullBounds)) {
+        if (!gotContentFrame || CGRectEqualToRect(contentFrame, screenBounds) || CGRectEqualToRect(contentFrame, visibleFullBounds)) {
             if (insetFrame.size.width >= 150.0 && insetFrame.size.height >= 150.0 &&
                 !CGRectEqualToRect(insetFrame, visibleFullBounds)) {
                 contentFrame = insetFrame;
-            } else {
-                CGFloat dockW = (visibleFullBounds.size.height < 400.0) ? 45.0 : 58.0;
-                contentFrame = dockRight
-                    ? CGRectMake(visibleFullBounds.origin.x, visibleFullBounds.origin.y, visibleFullBounds.size.width - dockW, visibleFullBounds.size.height)
-                    : CGRectMake(visibleFullBounds.origin.x + dockW, visibleFullBounds.origin.y, visibleFullBounds.size.width - dockW, visibleFullBounds.size.height);
+                gotContentFrame = YES;
             }
         }
 
+        // Subtract sbFrame (now guaranteed in UIScreen coordinates!) so CarPlay Taskbar is NEVER covered
         if (hasSBFrame) {
             BOOL sbIsVertical = (sbFrame.size.height >= sbFrame.size.width) &&
                                 (sbFrame.size.width < visibleFullBounds.size.width * 0.30);
             BOOL sbIsHorizontal = (sbFrame.size.width > sbFrame.size.height) &&
                                   (sbFrame.size.height < visibleFullBounds.size.height * 0.30);
-            CGRect refArea = gotContentFrame ? contentFrame : visibleFullBounds;
+            CGRect refArea = visibleFullBounds;
             if (sbIsVertical) {
-                // Compare relative to refArea (CRITICAL on VinFast VF8 where viewArea origin.x == 194.7, NOT 0.0!)
                 if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(refArea)) {
                     if (contentFrame.origin.x < CGRectGetMaxX(sbFrame) - 0.5) {
                         CGFloat maxRight = CGRectGetMaxX(contentFrame);
@@ -352,15 +410,33 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
-        if (hasSBFrame && gotContentFrame) {
+        if (hasSBFrame && gotContentFrame && CGRectIntersectsRect(CGRectInset(sbFrame, -2.0, -2.0), contentFrame)) {
             CGRect tightVisible = CGRectUnion(sbFrame, contentFrame);
             if (tightVisible.size.width >= 220.0 && tightVisible.size.height >= 180.0 &&
-                CGRectGetMaxX(tightVisible) <= CGRectGetMaxX(fullBounds) + 2.0 &&
-                CGRectGetMaxY(tightVisible) <= CGRectGetMaxY(fullBounds) + 2.0) {
+                CGRectGetMaxX(tightVisible) <= CGRectGetMaxX(screenBounds) + 2.0 &&
+                CGRectGetMaxY(tightVisible) <= CGRectGetMaxY(screenBounds) + 2.0) {
                 visibleFullBounds = tightVisible;
             }
         }
         fullBounds = visibleFullBounds;
+
+        // Hard Taskbar Reservation Invariant: even on early attach ticks before DBStatusBarWindow finishes layout,
+        // NEVER allow contentFrame to span the full width & height of fullBounds with <36pt left for the CarPlay Taskbar!
+        CGFloat leftGap   = contentFrame.origin.x - fullBounds.origin.x;
+        CGFloat rightGap  = CGRectGetMaxX(fullBounds) - CGRectGetMaxX(contentFrame);
+        CGFloat topGap    = contentFrame.origin.y - fullBounds.origin.y;
+        CGFloat bottomGap = CGRectGetMaxY(fullBounds) - CGRectGetMaxY(contentFrame);
+        CGFloat maxEdgeGap = MAX(MAX(leftGap, rightGap), MAX(topGap, bottomGap));
+        if (maxEdgeGap < 36.0 && fullBounds.size.width >= 240.0) {
+            CGFloat dockW = (fullBounds.size.height < 400.0) ? 45.0 : 58.0;
+            if (dockRight) {
+                contentFrame = CGRectMake(fullBounds.origin.x, fullBounds.origin.y,
+                                          MAX(150.0, fullBounds.size.width - dockW), fullBounds.size.height);
+            } else {
+                contentFrame = CGRectMake(fullBounds.origin.x + dockW, fullBounds.origin.y,
+                                          MAX(150.0, fullBounds.size.width - dockW), fullBounds.size.height);
+            }
+        }
 
         if ((CGRectGetMaxX(fullBounds) - CGRectGetMaxX(contentFrame)) > 20.0 &&
             (contentFrame.origin.x - fullBounds.origin.x) < 10.0) {
@@ -865,6 +941,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.1|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1215,6 +1292,9 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)viewDidLayoutSubviews {
     %orig;
     CAInjectAndLayoutSplitButtonInStatusBarVC(self);
+    if (gCurrentDashboard) {
+        CASendDashboardAttach(gCurrentDashboard, @"StatusBarVCLayout");
+    }
 }
 
 - (void)homeButtonUp:(id)sender {
@@ -1461,11 +1541,13 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.1 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.1|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.1|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

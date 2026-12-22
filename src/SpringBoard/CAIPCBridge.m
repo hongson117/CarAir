@@ -614,6 +614,10 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                                              dockRight:dr
                                                                               wireless:wl
                                                                               screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_VER"] && parts.count >= 2) {
+            NSString *ver = parts[1];
+            int pid = (parts.count >= 3) ? [parts[2] intValue] : 0;
+            [[CACarPlayManager shared] noteCarPlayProcessVersion:ver pid:pid];
         } else if ([cmd isEqualToString:@"CP_MUSIC_ALLOW"]) {
             [[CACarPlayManager shared] noteUserExplicitlyOpenedAppleMusic];
         } else if ([cmd isEqualToString:@"CP_HOME"] || [cmd isEqualToString:@"CP_HIDE"]) {

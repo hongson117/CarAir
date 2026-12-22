@@ -300,8 +300,9 @@
         BOOL userClosed = [[CAAppLauncher shared] wasAppRecentlyClosedByUser:deadBid];
         BOOL isMapApp = [CAPrefs isNavigationBundleID:deadBid];
 
-        // Normal open/close behavior: NEVER force-relaunch map apps (Waze / Google Maps) or user-closed apps!
-        if (!userClosed && !isMapApp && self.crashRecoveryCount < 1) {
+        // Recover once if an actively visible pane's FBScene invalidates unexpectedly (and wasn't closed by the user);
+        // hidden panes already returned at line 289 so background maps are never force-opened.
+        if (!userClosed && self.crashRecoveryCount < 1) {
             self.crashRecoveryCount++;
             CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted media FBScene invalidated for %@ — auto-recovering once...", deadBid);
             self.placeholderOverlay.hidden = NO;
