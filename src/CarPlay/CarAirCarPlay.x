@@ -12,8 +12,9 @@
 #import "CAPrefs.h"
 #import "CAPrivateHeaders.h"
 
-static const NSInteger kCACarPlayDockSplitBtnTag = 0xCA517;
-static const NSInteger kCACarPlayDockFullBtnTag  = 0xCA518;
+static const NSInteger kCACarPlayDockSplitBtnTag  = 0xCA517;
+static const NSInteger kCACarPlayDockFullBtnTag   = 0xCA518;
+static const NSInteger kCACarPlayDockPickerBtnTag = 0xCA519;
 
 static int gCPListenFD = -1;
 static dispatch_queue_t gCPUDPQueue = nil;
@@ -45,6 +46,7 @@ static __weak DBDashboard *gCurrentDashboard = nil;
 static __weak DBRootStatusBarViewController *gActiveStatusBarVC = nil;
 static __weak UIButton *gActiveDockSplitButton = nil;
 static __weak UIButton *gActiveDockFullButton = nil;
+static __weak UIButton *gActiveDockPickerButton = nil;
 static __weak id gActiveAppLibrary = nil;
 
 #pragma mark - Localhost UDP Bridge (com.apple.CarPlayApp:49723 <-> com.apple.springboard:49721)
@@ -316,21 +318,45 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
             }
         }
 
-        if (hasSBFrame && sbFrame.size.width < visibleFullBounds.size.width * 0.28) {
-            if (sbFrame.origin.x <= 4.0 && contentFrame.origin.x < CGRectGetMaxX(sbFrame) - 1.0) {
-                CGFloat delta = CGRectGetMaxX(sbFrame) - contentFrame.origin.x;
-                contentFrame.origin.x = CGRectGetMaxX(sbFrame);
-                contentFrame.size.width = MAX(150.0, contentFrame.size.width - delta);
-            } else if (sbFrame.origin.x > contentFrame.origin.x && CGRectGetMaxX(contentFrame) > sbFrame.origin.x + 1.0) {
-                contentFrame.size.width = MAX(150.0, sbFrame.origin.x - contentFrame.origin.x);
+        if (hasSBFrame) {
+            BOOL sbIsVertical = (sbFrame.size.height >= sbFrame.size.width) &&
+                                (sbFrame.size.width < visibleFullBounds.size.width * 0.30);
+            BOOL sbIsHorizontal = (sbFrame.size.width > sbFrame.size.height) &&
+                                  (sbFrame.size.height < visibleFullBounds.size.height * 0.30);
+            CGRect refArea = gotContentFrame ? contentFrame : visibleFullBounds;
+            if (sbIsVertical) {
+                // Compare relative to refArea (CRITICAL on VinFast VF8 where viewArea origin.x == 194.7, NOT 0.0!)
+                if (CGRectGetMidX(sbFrame) <= CGRectGetMidX(refArea)) {
+                    if (contentFrame.origin.x < CGRectGetMaxX(sbFrame) - 0.5) {
+                        CGFloat maxRight = CGRectGetMaxX(contentFrame);
+                        contentFrame.origin.x = CGRectGetMaxX(sbFrame);
+                        contentFrame.size.width = MAX(150.0, maxRight - contentFrame.origin.x);
+                    }
+                } else {
+                    if (CGRectGetMaxX(contentFrame) > sbFrame.origin.x + 0.5) {
+                        contentFrame.size.width = MAX(150.0, sbFrame.origin.x - contentFrame.origin.x);
+                    }
+                }
+            } else if (sbIsHorizontal) {
+                if (CGRectGetMidY(sbFrame) <= CGRectGetMidY(refArea)) {
+                    if (contentFrame.origin.y < CGRectGetMaxY(sbFrame) - 0.5) {
+                        CGFloat maxBottom = CGRectGetMaxY(contentFrame);
+                        contentFrame.origin.y = CGRectGetMaxY(sbFrame);
+                        contentFrame.size.height = MAX(140.0, maxBottom - contentFrame.origin.y);
+                    }
+                } else {
+                    if (CGRectGetMaxY(contentFrame) > sbFrame.origin.y + 0.5) {
+                        contentFrame.size.height = MAX(140.0, sbFrame.origin.y - contentFrame.origin.y);
+                    }
+                }
             }
         }
 
         if (hasSBFrame && gotContentFrame) {
             CGRect tightVisible = CGRectUnion(sbFrame, contentFrame);
             if (tightVisible.size.width >= 220.0 && tightVisible.size.height >= 180.0 &&
-                tightVisible.size.width <= fullBounds.size.width + 1.0 &&
-                tightVisible.size.height <= fullBounds.size.height + 1.0) {
+                CGRectGetMaxX(tightVisible) <= CGRectGetMaxX(fullBounds) + 2.0 &&
+                CGRectGetMaxY(tightVisible) <= CGRectGetMaxY(fullBounds) + 2.0) {
                 visibleFullBounds = tightVisible;
             }
         }
@@ -345,9 +371,9 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
     }
 
     NSString *cleanScreenID = [screenID stringByReplacingOccurrencesOfString:@"|" withString:@""] ?: @"";
-    return [NSString stringWithFormat:@"%.1f,%.1f,%.1f,%.1f|%.1f,%.1f|%d|%d|%@",
+    return [NSString stringWithFormat:@"%.1f,%.1f,%.1f,%.1f|%.1f,%.1f,%.1f,%.1f|%d|%d|%@",
             contentFrame.origin.x, contentFrame.origin.y, contentFrame.size.width, contentFrame.size.height,
-            fullBounds.size.width, fullBounds.size.height,
+            fullBounds.origin.x, fullBounds.origin.y, fullBounds.size.width, fullBounds.size.height,
             dockRight ? 1 : 0,
             wireless ? 1 : 0,
             cleanScreenID];
@@ -599,6 +625,7 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 @interface CACarPlayDockTarget : NSObject
 + (instancetype)shared;
 - (void)handleDockSplitButtonTapped;
+- (void)handleDockPickerButtonTapped;
 - (void)handleDockFullButtonTapped;
 - (void)handleDockSplitButtonLongPressed:(UILongPressGestureRecognizer *)gr;
 - (void)handleHomeIconLongPressed:(UILongPressGestureRecognizer *)gr;
@@ -613,6 +640,9 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
 }
 - (void)handleDockSplitButtonTapped {
     CARequestToggleSplitFromCarPlay(gCurrentDashboard, @"CarPlayDockButton");
+}
+- (void)handleDockPickerButtonTapped {
+    CARequestQuickPickerFromCarPlay(gCurrentDashboard, @"CarPlayDockAppBtn");
 }
 - (void)handleDockFullButtonTapped {
     CARequestFullScreenFromCarPlay(gCurrentDashboard, @"CarPlayDockFullButton");
@@ -642,29 +672,49 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
         btn = [UIButton buttonWithType:UIButtonTypeSystem];
         btn.tag = kCACarPlayDockSplitBtnTag;
         btn.exclusiveTouch = YES;
-        [btn setTitle:@"◫" forState:UIControlStateNormal];
         [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        btn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
-        btn.layer.cornerRadius = 9.0;
+        btn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightHeavy];
+        btn.layer.cornerRadius = 8.0;
         btn.layer.borderWidth = 1.0;
-        btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         [btn addTarget:[CACarPlayDockTarget shared]
                 action:@selector(handleDockSplitButtonTapped)
       forControlEvents:UIControlEventTouchUpInside];
         UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
                                             initWithTarget:[CACarPlayDockTarget shared]
                                                     action:@selector(handleDockSplitButtonLongPressed:)];
-        lp.minimumPressDuration = 0.80;
+        lp.minimumPressDuration = 0.75;
         [btn addGestureRecognizer:lp];
         [statusBarVC.view addSubview:btn];
-        CALogInfo(@"CARPLAY", @"Injected Left Dock ◫ button (+ compact ⛶ Full in 1-Screen) into DBRootStatusBarViewController (%@)",
+        CALogInfo(@"CARPLAY", @"Injected Left Dock 1-tap controls (▢1/◫2 + App + ⛶Full) into DBRootStatusBarViewController (%@)",
                   NSStringFromCGRect(statusBarVC.view.bounds));
     }
     gActiveDockSplitButton = btn;
     BOOL hi = gSBOverlayVisible && gSBSplitActive;
+    // Dynamic label: when in 2-Screen, shows "▢ 1" (1-tap back to 1-Screen); otherwise shows "◫ 2" (1-tap to 2-Screen)!
+    [btn setTitle:(hi ? @"▢ 1" : @"◫ 2") forState:UIControlStateNormal];
     btn.backgroundColor = hi
-        ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
-        : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
+        ? [UIColor colorWithRed:0.12 green:0.74 blue:0.40 alpha:1.0]
+        : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.90];
+
+    UIButton *pickerBtn = (UIButton *)[statusBarVC.view viewWithTag:kCACarPlayDockPickerBtnTag];
+    if (!pickerBtn) {
+        pickerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        pickerBtn.tag = kCACarPlayDockPickerBtnTag;
+        pickerBtn.exclusiveTouch = YES;
+        [pickerBtn setTitle:@"App" forState:UIControlStateNormal];
+        [pickerBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        pickerBtn.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightHeavy];
+        pickerBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.26 blue:0.44 alpha:0.92];
+        pickerBtn.layer.cornerRadius = 8.0;
+        pickerBtn.layer.borderWidth = 1.0;
+        pickerBtn.layer.borderColor = [UIColor colorWithRed:0.48 green:0.72 blue:1.0 alpha:0.55].CGColor;
+        [pickerBtn addTarget:[CACarPlayDockTarget shared]
+                      action:@selector(handleDockPickerButtonTapped)
+            forControlEvents:UIControlEventTouchUpInside];
+        [statusBarVC.view addSubview:pickerBtn];
+    }
+    gActiveDockPickerButton = pickerBtn;
 
     UIButton *fullBtn = (UIButton *)[statusBarVC.view viewWithTag:kCACarPlayDockFullBtnTag];
     if (!fullBtn) {
@@ -673,7 +723,7 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
         fullBtn.exclusiveTouch = YES;
         [fullBtn setTitle:@"⛶" forState:UIControlStateNormal];
         [fullBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        fullBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
+        fullBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightBold];
         fullBtn.backgroundColor = [UIColor colorWithRed:0.80 green:0.16 blue:0.22 alpha:0.92];
         fullBtn.layer.cornerRadius = 8.0;
         fullBtn.layer.borderWidth = 1.0;
@@ -694,46 +744,49 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
     UIView *homeBtn = [statusBarVC respondsToSelector:@selector(homeButton)] ? [statusBarVC homeButton] : nil;
     BOOL isVertical = (sbBounds.size.height >= sbBounds.size.width);
     if (isVertical) {
-        CGFloat side = MIN(sbBounds.size.width - 10.0, 38.0);
+        CGFloat side = MIN(sbBounds.size.width - 8.0, 38.0);
         CGFloat x = floor((sbBounds.size.width - side) * 0.5);
-        CGFloat homeTopY = sbBounds.size.height - 46.0;
+        CGFloat homeTopY = sbBounds.size.height - 44.0;
         if (homeBtn && homeBtn.superview) {
             CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
             if (hf.origin.y > side + 10.0) {
                 homeTopY = hf.origin.y;
             }
         }
+        CGFloat splitH  = (sbBounds.size.height < 360.0) ? 26.0 : 31.0;
+        CGFloat pickerH = (sbBounds.size.height < 360.0) ? 24.0 : 29.0;
+        CGFloat fullH   = (sbBounds.size.height < 360.0) ? 23.0 : 28.0;
+        CGFloat splitY  = homeTopY - splitH - 4.0;
+        CGFloat pickerY = splitY - pickerH - 3.0;
+        btn.frame = CGRectMake(x, splitY, side, splitH);
+        pickerBtn.frame = CGRectMake(x, pickerY, side, pickerH);
+        CGFloat topControlY = pickerY;
         if (showFullBtn) {
-            CGFloat splitH = (sbBounds.size.height < 360.0) ? 28.0 : 33.0;
-            CGFloat fullH  = (sbBounds.size.height < 360.0) ? 26.0 : 31.0;
-            CGFloat splitY = homeTopY - splitH - 5.0;
-            CGFloat fullY  = splitY - fullH - 3.0;
-            btn.frame = CGRectMake(x, splitY, side, splitH);
+            CGFloat fullY = pickerY - fullH - 3.0;
             fullBtn.frame = CGRectMake(x, fullY, side, fullH);
+            topControlY = fullY;
+        }
 
-            // Ensure CarPlay's 3 recent dock icons never touch fullBtn on compact 322pt VF8 bar
-            SEL dockVCSel = NSSelectorFromString(@"appDockViewController");
-            if ([statusBarVC respondsToSelector:dockVCSel]) {
-                UIViewController *dockVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, dockVCSel);
-                UIView *dockView = ([dockVC isKindOfClass:[UIViewController class]] && dockVC.isViewLoaded) ? dockVC.view : nil;
-                if (dockView && dockView.superview == statusBarVC.view) {
-                    CGFloat topFloor = 56.0;
-                    SEL sbVCSel = NSSelectorFromString(@"statusBarViewController");
-                    if ([statusBarVC respondsToSelector:sbVCSel]) {
-                        UIViewController *topVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, sbVCSel);
-                        if ([topVC isKindOfClass:[UIViewController class]] && topVC.isViewLoaded && topVC.view) {
-                            topFloor = MAX(48.0, CGRectGetMaxY(topVC.view.frame) + 4.0);
-                        }
-                    }
-                    CGRect df = dockView.frame;
-                    if (CGRectGetMaxY(df) > fullY - 3.0) {
-                        df.origin.y = MAX(topFloor, fullY - 3.0 - df.size.height);
-                        dockView.frame = df;
+        // Ensure CarPlay's 3 recent dock icons never overlap our Left Dock controls on 322pt VF8 bar
+        SEL dockVCSel = NSSelectorFromString(@"appDockViewController");
+        if ([statusBarVC respondsToSelector:dockVCSel]) {
+            UIViewController *dockVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, dockVCSel);
+            UIView *dockView = ([dockVC isKindOfClass:[UIViewController class]] && dockVC.isViewLoaded) ? dockVC.view : nil;
+            if (dockView && dockView.superview == statusBarVC.view) {
+                CGFloat topFloor = 54.0;
+                SEL sbVCSel = NSSelectorFromString(@"statusBarViewController");
+                if ([statusBarVC respondsToSelector:sbVCSel]) {
+                    UIViewController *topVC = ((id (*)(id, SEL))objc_msgSend)(statusBarVC, sbVCSel);
+                    if ([topVC isKindOfClass:[UIViewController class]] && topVC.isViewLoaded && topVC.view) {
+                        topFloor = MAX(46.0, CGRectGetMaxY(topVC.view.frame) + 3.0);
                     }
                 }
+                CGRect df = dockView.frame;
+                if (CGRectGetMaxY(df) > topControlY - 3.0) {
+                    df.origin.y = MAX(topFloor, topControlY - 3.0 - df.size.height);
+                    dockView.frame = df;
+                }
             }
-        } else {
-            btn.frame = CGRectMake(x, homeTopY - side - 6.0, side, side);
         }
     } else {
         CGFloat side = MIN(sbBounds.size.height - 8.0, 36.0);
@@ -742,15 +795,17 @@ static void CAInjectAndLayoutSplitButtonInStatusBarVC(DBRootStatusBarViewControl
         if (homeBtn && homeBtn.superview) {
             CGRect hf = [homeBtn.superview convertRect:homeBtn.frame toView:statusBarVC.view];
             if (hf.origin.x > side + 10.0) {
-                x = hf.origin.x - side - 8.0;
+                x = hf.origin.x - side - 6.0;
             }
         }
         btn.frame = CGRectMake(x, y, side, side);
+        pickerBtn.frame = CGRectMake(MAX(4.0, x - side - 4.0), y, side, side);
         if (showFullBtn) {
-            fullBtn.frame = CGRectMake(MAX(4.0, x - side - 4.0), y, side, side);
+            fullBtn.frame = CGRectMake(MAX(4.0, pickerBtn.frame.origin.x - side - 4.0), y, side, side);
         }
     }
     [statusBarVC.view bringSubviewToFront:btn];
+    [statusBarVC.view bringSubviewToFront:pickerBtn];
     if (showFullBtn) {
         [statusBarVC.view bringSubviewToFront:fullBtn];
     }
@@ -1112,6 +1167,9 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
     if ([CAPrefs shared].enabled && iconView) {
         id icon = [iconView respondsToSelector:@selector(icon)] ? [iconView performSelector:@selector(icon)] : nil;
         NSString *bid = CABundleIDFromDashboardObject(icon);
+        if ([bid isEqualToString:@"com.apple.Music"]) {
+            CASendToSpringBoard(@"CP_MUSIC_ALLOW|1");
+        }
         if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
             CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"SBHIconManager");
             return;
@@ -1130,6 +1188,9 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)_dockButtonPressed:(id)sender {
     if ([CAPrefs shared].enabled && sender) {
         NSString *bid = CABundleIDFromDashboardObject(sender);
+        if ([bid isEqualToString:@"com.apple.Music"]) {
+            CASendToSpringBoard(@"CP_MUSIC_ALLOW|1");
+        }
         if (bid.length) {
             if ([[CAPrefs shared] isAppBridged:bid]) {
                 CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"DBAppDock");
@@ -1400,7 +1461,7 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.3.2 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 

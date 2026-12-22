@@ -40,7 +40,7 @@ CarAirClient_FILES = \
 	src/Common/CALogger.m \
 	src/Common/CAPrefs.m
 CarAirClient_CFLAGS = -fobjc-arc -Isrc/Common -Wno-deprecated-declarations
-CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia MediaPlayer CoreGraphics CoreLocation
+CarAirClient_FRAMEWORKS = UIKit Foundation AVFoundation CoreMedia MediaPlayer CoreGraphics CoreLocation QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

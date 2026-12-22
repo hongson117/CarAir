@@ -501,32 +501,49 @@ static const CGFloat kCAHeadUnitDockW  = 56.0;
                 [hitBoxes addObject:@{ @"type" : @"icon", @"bid" : bid, @"rect" : [NSValue valueWithCGRect:ir] }];
             }
 
-            // Compact ⛶ Full button right above Green ◫ button ONLY when in 1-Screen normal mode!
+            // Compact ⛶ Full button right above App + ▢1/◫2 buttons ONLY when in 1-Screen normal mode!
             BOOL showLeftFullBtn = overlayVis && (ws.mode == CAWorkspaceModeSingleApp) && !cinemaFull;
             if (showLeftFullBtn) {
-                CGRect dockFullR = CGRectMake((dockW - 40.0) * 0.5, H - 138.0, 40.0, 34.0);
-                UIBezierPath *dfp = [UIBezierPath bezierPathWithRoundedRect:dockFullR cornerRadius:9.0];
+                CGRect dockFullR = CGRectMake((dockW - 40.0) * 0.5, H - 168.0, 40.0, 30.0);
+                UIBezierPath *dfp = [UIBezierPath bezierPathWithRoundedRect:dockFullR cornerRadius:8.0];
                 [[UIColor colorWithRed:0.82 green:0.16 blue:0.22 alpha:0.94] setFill];
                 [dfp fill];
                 [[UIColor colorWithRed:1.0 green:0.52 blue:0.54 alpha:0.75] setStroke];
                 dfp.lineWidth = 1.0;
                 [dfp stroke];
-                [@"⛶" drawInRect:CGRectOffset(dockFullR, 0, 6) withAttributes:@{
-                    NSFontAttributeName : [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold],
+                [@"⛶" drawInRect:CGRectOffset(dockFullR, 0, 5) withAttributes:@{
+                    NSFontAttributeName : [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold],
                     NSForegroundColorAttributeName : [UIColor whiteColor],
                     NSParagraphStyleAttributeName : dps
                 }];
                 [hitBoxes addObject:@{ @"type" : @"full", @"rect" : [NSValue valueWithCGRect:dockFullR] }];
             }
 
-            CGRect dockSplitR = CGRectMake((dockW - 40.0) * 0.5, H - 98.0, 40.0, 38.0);
+            // 1-Tap "App" button on Left Dock -> opens On-Car Màn 1 / Màn 2 / Map / Ratio Picker!
+            CGRect dockPickerR = CGRectMake((dockW - 40.0) * 0.5, H - 132.0, 40.0, 31.0);
+            UIBezierPath *dpp = [UIBezierPath bezierPathWithRoundedRect:dockPickerR cornerRadius:8.5];
+            [[UIColor colorWithRed:0.16 green:0.26 blue:0.44 alpha:0.94] setFill];
+            [dpp fill];
+            [[UIColor colorWithRed:0.48 green:0.72 blue:1.0 alpha:0.55] setStroke];
+            dpp.lineWidth = 1.0;
+            [dpp stroke];
+            [@"App" drawInRect:CGRectOffset(dockPickerR, 0, 8) withAttributes:@{
+                NSFontAttributeName : [UIFont systemFontOfSize:11.5 weight:UIFontWeightHeavy],
+                NSForegroundColorAttributeName : [UIColor whiteColor],
+                NSParagraphStyleAttributeName : dps
+            }];
+            [hitBoxes addObject:@{ @"type" : @"picker", @"rect" : [NSValue valueWithCGRect:dockPickerR] }];
+
+            // Dynamic 1-Tap "▢ 1" (in 2-Screen) / "◫ 2" (in 1-Screen or Home) Green button!
+            CGRect dockSplitR = CGRectMake((dockW - 40.0) * 0.5, H - 94.0, 40.0, 36.0);
             BOOL splitOn = overlayVis && (ws.mode == CAWorkspaceModeSplitScreen);
-            UIBezierPath *dsp = [UIBezierPath bezierPathWithRoundedRect:dockSplitR cornerRadius:10.0];
+            UIBezierPath *dsp = [UIBezierPath bezierPathWithRoundedRect:dockSplitR cornerRadius:9.5];
             [(splitOn ? [UIColor colorWithRed:0.12 green:0.74 blue:0.40 alpha:1.0]
-                      : [UIColor colorWithRed:0.12 green:0.50 blue:0.32 alpha:0.85]) setFill];
+                      : [UIColor colorWithRed:0.12 green:0.58 blue:0.35 alpha:0.90]) setFill];
             [dsp fill];
-            [@"◫" drawInRect:CGRectOffset(dockSplitR, 0, 7) withAttributes:@{
-                NSFontAttributeName : [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold],
+            NSString *splitLbl = splitOn ? @"▢ 1" : @"◫ 2";
+            [splitLbl drawInRect:CGRectOffset(dockSplitR, 0, 10) withAttributes:@{
+                NSFontAttributeName : [UIFont systemFontOfSize:12.5 weight:UIFontWeightHeavy],
                 NSForegroundColorAttributeName : [UIColor whiteColor],
                 NSParagraphStyleAttributeName : dps
             }];
@@ -691,6 +708,9 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             } else if ([type isEqualToString:@"full"]) {
                 [self sendCommandViaCarPlayApp:[@"TAP_FULL|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 return;
+            } else if ([type isEqualToString:@"picker"]) {
+                [self sendCommandViaCarPlayApp:[@"TAP_PICKER|" stringByAppendingString:kCAHeadUnitMetricsStr]];
+                return;
             } else if ([type isEqualToString:@"split"]) {
                 [self sendCommandViaCarPlayApp:[@"TAP_SPLIT|" stringByAppendingString:kCAHeadUnitMetricsStr]];
                 return;
@@ -704,11 +724,13 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                 }
                 return;
             } else if ([type isEqualToString:@"divider"]) {
-                if (isDouble) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (isDouble) {
                         [[CACarPlayManager shared].carWorkspace swapSplitPanes];
-                    });
-                }
+                    } else {
+                        [[CACarPlayManager shared].carWorkspace presentInlineAppPickerMenu];
+                    }
+                });
                 return;
             }
         }
@@ -896,6 +918,21 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
                 [[CAPrefs shared] saveBubbleNormalizedPositionX:-1.0 y:-1.0];
                 [[CAPrefs shared] updateValue:@(next) forKey:@"wazeBubbleStyle"];
             });
+        } else if ([act isEqualToString:@"sim_gps"]) {
+            NSInteger spd = [params[@"spd"] integerValue];
+            NSString *mbid = params[@"bid"].length ? params[@"bid"] : ([CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone");
+            int s = socket(AF_INET, SOCK_DGRAM, 0);
+            if (s >= 0) {
+                struct sockaddr_in dst;
+                memset(&dst, 0, sizeof(dst));
+                dst.sin_family = AF_INET;
+                dst.sin_port = htons(49721);
+                dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                NSString *pkt = [NSString stringWithFormat:@"NAV_GPS|%@|%ld", mbid, (long)spd];
+                NSData *d = [pkt dataUsingEncoding:NSUTF8StringEncoding];
+                sendto(s, d.bytes, d.length, 0, (const struct sockaddr *)&dst, sizeof(dst));
+                close(s);
+            }
         } else if ([act isEqualToString:@"bubble_move"]) {
             double nx = [params[@"nx"] doubleValue];
             double ny = [params[@"ny"] doubleValue];
@@ -927,7 +964,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             bubVis = NO;
         }
         statusDict = @{
-            @"version" : @"2.3.2",
+            @"version" : @"2.4.0",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),

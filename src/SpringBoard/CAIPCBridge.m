@@ -327,6 +327,25 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
         return;
     }
 
+    if ([msg hasPrefix:@"NAV_GPS|"]) {
+        NSArray<NSString *> *parts = [[msg substringFromIndex:8] componentsSeparatedByString:@"|"];
+        if (parts.count >= 2 && parts[0].length > 0) {
+            NSString *navBid = parts[0];
+            NSInteger kmh = MAX(0, [parts[1] integerValue]);
+            NSString *activeMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+            NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+            if ([navBid isEqualToString:activeMap] || (now - self.lastWazeHookPacketAt) > 3.5) {
+                CAWazeTelemetryState *next = [self.latestTelemetry copy];
+                next.speedKmh = kmh;
+                next.mapBundleID = [navBid isEqualToString:activeMap] ? navBid : activeMap;
+                next.sourceTag = @"nav_gps";
+                next.updatedAt = now;
+                [self publishTelemetryState:next];
+            }
+        }
+        return;
+    }
+
     if ([msg hasPrefix:@"MEDIA_STATE|"]) {
         [self parseClientMediaTelemetry:[msg substringFromIndex:12]];
         return;
@@ -493,7 +512,15 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
     if (cf.count < 4 || fs.count < 2) return NO;
 
     *outContent = CGRectMake(cf[0].doubleValue, cf[1].doubleValue, cf[2].doubleValue, cf[3].doubleValue);
-    *outFull = CGSizeMake(fs[0].doubleValue, fs[1].doubleValue);
+    if (fs.count >= 4) {
+        CGRect ff = CGRectMake(fs[0].doubleValue, fs[1].doubleValue, fs[2].doubleValue, fs[3].doubleValue);
+        [[CACarPlayManager shared] updateCurrentFullScreenFrame:ff];
+        *outFull = CGSizeMake(CGRectGetMaxX(ff), CGRectGetMaxY(ff));
+    } else {
+        CGRect ff = CGRectMake(0.0, 0.0, fs[0].doubleValue, fs[1].doubleValue);
+        [[CACarPlayManager shared] updateCurrentFullScreenFrame:ff];
+        *outFull = ff.size;
+    }
     *outDockRight = parts[startIdx + 2].boolValue;
     *outWireless = parts[startIdx + 3].boolValue;
     *outScreenID = (parts.count > startIdx + 4) ? parts[startIdx + 4] : @"";
@@ -587,6 +614,8 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
                                                                              dockRight:dr
                                                                               wireless:wl
                                                                               screenID:sid];
+        } else if ([cmd isEqualToString:@"CP_MUSIC_ALLOW"]) {
+            [[CACarPlayManager shared] noteUserExplicitlyOpenedAppleMusic];
         } else if ([cmd isEqualToString:@"CP_HOME"] || [cmd isEqualToString:@"CP_HIDE"]) {
             [[CACarPlayManager shared] handleCarPlayHomeOrHide];
         } else if ([cmd isEqualToString:@"CP_UNAVAILABLE"]) {

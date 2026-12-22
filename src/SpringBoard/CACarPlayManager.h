@@ -11,11 +11,14 @@
 @property (nonatomic, assign, readonly) BOOL isWirelessSession;
 @property (nonatomic, assign, readonly) BOOL isDockOnRight;
 @property (nonatomic, assign, readonly) CGRect currentContentFrame;
+@property (nonatomic, assign, readonly) CGRect currentFullScreenFrame;
 @property (nonatomic, assign, readonly) CGSize currentFullScreenSize;
 
 + (instancetype)shared;
 - (void)start;
 - (BOOL)hasActiveCarPlayOrHeadUnitSession;
+- (void)updateCurrentFullScreenFrame:(CGRect)fullFrame;
+- (void)noteUserExplicitlyOpenedAppleMusic;
 - (void)handleClientRequestedFullscreen:(BOOL)fullscreen forBundleID:(NSString *)bundleID;
 
 // Cross-process IPC handlers invoked from com.apple.CarPlayApp via UDP 127.0.0.1:49721

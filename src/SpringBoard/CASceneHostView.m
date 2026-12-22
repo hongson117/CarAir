@@ -28,6 +28,7 @@
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.09 alpha:1.0];
+        self.opaque = YES;
         self.clipsToBounds = YES;
         self.layer.cornerRadius = 10.0;
         if (@available(iOS 13.0, *)) {
@@ -388,18 +389,37 @@
         CGFloat scale = [CAPrefs shared].contentScale;
         if (scale < 0.65 || scale > 1.15) scale = 0.85;
 
-        // Guarantee logicalW >= minPhoneWidth (414pt on iPhone 8 Plus) so app UI never overflows horizontally!
-        CGFloat maxScaleW = b.size.width / minPhoneWidth;
-        CGFloat maxScaleH = b.size.height / 460.0;
+        // GPU & VRAM Optimizer for 2-Screen Split on A11 Bionic (3GB RAM, @3x Retina):
+        // Allow compact split panes (<220pt wide on VF8) to use standard iPhone SE 320..375pt AutoLayout width
+        // and strictly cap logicalH <= 680..736pt (NEVER 1033pt!) -> cuts Metal Map VRAM & GPU fill-rate by ~48%!
+        CGFloat minPaneLogicalW = minPhoneWidth;
+        if (b.size.width < 220.0) {
+            minPaneLogicalW = 320.0;
+        } else if (b.size.width < 320.0) {
+            minPaneLogicalW = 375.0;
+        }
+
+        CGFloat maxScaleW = b.size.width / minPaneLogicalW;
+        CGFloat maxScaleH = b.size.height / 440.0;
         effScale = MIN(scale, MIN(maxScaleW, maxScaleH));
         if ((b.size.width / MAX(effScale, 0.01)) > maxSafeLogicalW) {
             effScale = b.size.width / maxSafeLogicalW;
         }
         if (effScale < 0.20) effScale = 0.20;
 
-        CGFloat logicalW = MAX(minPhoneWidth, round(b.size.width / effScale));
+        CGFloat logicalW = MAX(minPaneLogicalW, round(b.size.width / effScale));
         effScale = b.size.width / logicalW;
         CGFloat logicalH = MAX(320.0, round(b.size.height / effScale));
+
+        // Hard ceiling on logicalH (prevents 414x1033 @3x = 3.85MP Metal allocation & Jetsam RAM warnings!)
+        CGFloat maxSplitLogicalH = MIN(maxSafeLogicalW, 680.0);
+        if (logicalH > maxSplitLogicalH) {
+            CGFloat aspect = b.size.width / MAX(b.size.height, 1.0);
+            logicalW = MAX(320.0, MIN(maxSafeLogicalW, round(maxSplitLogicalH * aspect)));
+            logicalH = MIN(maxSafeLogicalW, MAX(320.0, round(b.size.height / MAX(b.size.width / logicalW, 0.05))));
+            effScale = MIN(b.size.width / logicalW, b.size.height / logicalH);
+        }
+
         logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
         zoomMult = 1.0;
         targetOrientation = UIInterfaceOrientationPortrait;

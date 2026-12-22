@@ -3,11 +3,13 @@
 #import <CoreMedia/CoreMedia.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreLocation/CoreLocation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <notify.h>
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -44,6 +46,68 @@ static NSTimeInterval gCachedNowPlayingAnchorAt = 0.0;
 static double gCachedNowPlayingRate = 0.0;
 static dispatch_source_t gMediaTelemetryTimer = nil;
 static NSTimeInterval gForceTelemetryReportUntil = 0.0;
+
+// v2.4.0 Navigation 0%-GPU Headless GPS, 24 FPS Map Frame-Rate Cap & Universal GPS Speed State
+static BOOL gClientHeadlessGPSOnly = NO;
+static NSHashTable<CADisplayLink *> *gTrackedNavDisplayLinks = nil;
+static NSHashTable<CLLocationManager *> *gTrackedNavLocManagers = nil;
+static CLLocation *gPrevNavLocation = nil;
+static NSTimeInterval gLastUniversalNavGPSSentAt = 0.0;
+static NSInteger gCachedUniversalNavKmh = -1;
+
+static void CAEnsureNavTrackingTables(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gTrackedNavDisplayLinks = [NSHashTable weakObjectsHashTable];
+        gTrackedNavLocManagers  = [NSHashTable weakObjectsHashTable];
+    });
+}
+
+static void CAApplyNavRenderThrottleState(void) {
+    if (!gIsNavigationApp || !gTrackedNavDisplayLinks) return;
+    for (CADisplayLink *dl in gTrackedNavDisplayLinks) {
+        if (!dl) continue;
+        if (gClientHeadlessGPSOnly) {
+            dl.paused = YES;
+        } else {
+            dl.paused = NO;
+            if (@available(iOS 15.0, *)) {
+                dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, 24.0f, 24.0f);
+            } else {
+                dl.preferredFramesPerSecond = 24;
+            }
+        }
+    }
+}
+
+static void CAReportUniversalNavigationLocations(NSArray<CLLocation *> *locs) {
+    if (!gIsNavigationApp || ![locs isKindOfClass:[NSArray class]] || !locs.count) return;
+    CLLocation *loc = locs.lastObject;
+    if (![loc isKindOfClass:[CLLocation class]]) return;
+
+    double mps = loc.speed;
+    if (mps < 0.0 && gPrevNavLocation && loc.horizontalAccuracy > 0.0 && loc.horizontalAccuracy <= 45.0) {
+        NSTimeInterval dt = [loc.timestamp timeIntervalSinceDate:gPrevNavLocation.timestamp];
+        if (dt >= 0.35 && dt <= 10.0) {
+            double dist = [loc distanceFromLocation:gPrevNavLocation];
+            double calc = dist / dt;
+            mps = (calc >= 0.70 && calc <= 75.0) ? calc : 0.0;
+        }
+    }
+    gPrevNavLocation = loc;
+
+    NSInteger kmh = (mps >= 0.45) ? (NSInteger)llround(mps * 3.6) : 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (gIsWazeApp && (now - gLastSpeedometerUpdateAt) < 1.5) {
+        return; // Yield when Waze SpeedometerVC is actively pushing speed + road speed limit!
+    }
+    if (kmh != gCachedUniversalNavKmh || (now - gLastUniversalNavGPSSentAt) >= 1.2) {
+        gCachedUniversalNavKmh = kmh;
+        gLastUniversalNavGPSSentAt = now;
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"nav";
+        CASendUDPToSpringBoard([NSString stringWithFormat:@"NAV_GPS|%@|%ld", bid, (long)kmh]);
+    }
+}
 
 static void CAEnsureClientUDPSocket(void) {
     static dispatch_once_t onceToken;
@@ -528,6 +592,29 @@ static void CAStartClientMediaTelemetryTimerIfNeeded(NSString *bundleID) {
 }
 
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
+    if ([pkt hasPrefix:@"HEADLESS_GPS|"]) {
+        if (!gIsNavigationApp) return;
+        BOOL wantHeadless = [[pkt substringFromIndex:13] boolValue];
+        if (gClientHeadlessGPSOnly != wantHeadless) {
+            gClientHeadlessGPSOnly = wantHeadless;
+            CAEnsureNavTrackingTables();
+            CAApplyNavRenderThrottleState();
+            if (wantHeadless) {
+                for (CLLocationManager *lm in gTrackedNavLocManagers) {
+                    if (lm) {
+                        lm.pausesLocationUpdatesAutomatically = NO;
+                        @try { lm.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+                        [lm startUpdatingLocation];
+                    }
+                }
+            }
+            CALogInfo(@"WAZE", @"Navigation client %@ switched HEADLESS_GPS=%d (0%% GPU render pause=%d, trackedDLs=%lu, trackedLMs=%lu)",
+                      bundleID, wantHeadless, wantHeadless,
+                      (unsigned long)gTrackedNavDisplayLinks.count,
+                      (unsigned long)gTrackedNavLocManagers.count);
+        }
+        return;
+    }
     if ([pkt isEqualToString:@"MEDIA_CAR_BORROW"]) {
         if (gIsNavigationApp) return;
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -817,6 +904,7 @@ static CALocationUpdateIMP gOrigWazeLocMgrIMP = NULL;
 static CALocationUpdateIMP gOrigLocCtrlIMP = NULL;
 
 static void CAHandleWazeLocations(NSArray<CLLocation *> *locs) {
+    CAReportUniversalNavigationLocations(locs);
     if (![locs isKindOfClass:[NSArray class]] || !locs.count) return;
     CLLocation *loc = locs.lastObject;
     if (![loc isKindOfClass:[CLLocation class]]) return;
@@ -1354,6 +1442,100 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end
 
+#pragma mark - Universal Navigation GPS Speed Hook (Google Maps + Waze) & 24 FPS / 0%-GPU Map Limiter
+
+static const void *kCADelegateLocSwizzledKey = &kCADelegateLocSwizzledKey;
+
+static void CAHookDelegateLocationClassIfNeeded(id delegate) {
+    if (!gIsNavigationApp || !delegate) return;
+    Class cls = [delegate class];
+    if (!cls || objc_getAssociatedObject(cls, kCADelegateLocSwizzledKey)) return;
+    SEL sel = @selector(locationManager:didUpdateLocations:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+
+    objc_setAssociatedObject(cls, kCADelegateLocSwizzledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __block IMP origIMP = NULL;
+    IMP newIMP = imp_implementationWithBlock(^(id _self, CLLocationManager *mgr, NSArray<CLLocation *> *locations) {
+        if (origIMP) {
+            ((void (*)(id, SEL, CLLocationManager *, NSArray<CLLocation *> *))origIMP)(_self, sel, mgr, locations);
+        }
+        CAReportUniversalNavigationLocations(locations);
+    });
+    origIMP = method_setImplementation(m, newIMP);
+}
+
+%hook CLLocationManager
+
+- (void)setDelegate:(id<CLLocationManagerDelegate>)delegate {
+    if (gIsNavigationApp && [CAPrefs shared].enabled) {
+        CAEnsureNavTrackingTables();
+        [gTrackedNavLocManagers addObject:self];
+        CAHookDelegateLocationClassIfNeeded(delegate);
+    }
+    %orig;
+}
+
+- (void)startUpdatingLocation {
+    if (gIsNavigationApp && [CAPrefs shared].enabled) {
+        CAEnsureNavTrackingTables();
+        [gTrackedNavLocManagers addObject:self];
+        if (self.delegate) {
+            CAHookDelegateLocationClassIfNeeded(self.delegate);
+        }
+        self.pausesLocationUpdatesAutomatically = NO;
+        @try { self.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+    }
+    %orig;
+}
+
+%end
+
+%hook CADisplayLink
+
+- (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode {
+    %orig;
+    if (gIsNavigationApp && gIsBridgedClient && [CAPrefs shared].enabled) {
+        CAEnsureNavTrackingTables();
+        [gTrackedNavDisplayLinks addObject:self];
+        if (gClientHeadlessGPSOnly) {
+            self.paused = YES;
+        } else {
+            if (@available(iOS 15.0, *)) {
+                self.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, 24.0f, 24.0f);
+            } else {
+                self.preferredFramesPerSecond = 24;
+            }
+        }
+    }
+}
+
+- (void)setPaused:(BOOL)paused {
+    if (gIsNavigationApp && gClientHeadlessGPSOnly && !paused) {
+        %orig(YES);
+        return;
+    }
+    %orig(paused);
+}
+
+- (void)setPreferredFramesPerSecond:(NSInteger)fps {
+    if (gIsNavigationApp && gIsBridgedClient && [CAPrefs shared].enabled && (fps == 0 || fps > 24)) {
+        %orig(24);
+        return;
+    }
+    %orig(fps);
+}
+
+- (void)setPreferredFrameRateRange:(CAFrameRateRange)range {
+    if (gIsNavigationApp && gIsBridgedClient && [CAPrefs shared].enabled && range.preferred > 24.0f) {
+        %orig(CAFrameRateRangeMake(15.0f, 24.0f, 24.0f));
+        return;
+    }
+    %orig(range);
+}
+
+%end
+
 #pragma mark - AVAudioSession Coexistence (YouTube Video + Waze Mod Vietnamese Voice Ducking)
 
 %hook AVAudioSession
@@ -1613,9 +1795,62 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
 
 %end // group PreferencesCarKitHooks
 
+#pragma mark - Unsolicited Apple Music CarPlay Auto-Play Blocker (com.apple.Music)
+
+static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
+    if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+        return NO; // User actively using Apple Music on unlocked iPhone!
+    }
+    static int sCPTok = -1;
+    static int sAllowTok = -1;
+    if (sCPTok == -1) notify_register_check("com.carair.carplay.active", &sCPTok);
+    if (sAllowTok == -1) notify_register_check("com.carair.music.allowed", &sAllowTok);
+    uint64_t cpActive = 0, musicAllowed = 0;
+    if (sCPTok != -1) notify_get_state(sCPTok, &cpActive);
+    if (sAllowTok != -1) notify_get_state(sAllowTok, &musicAllowed);
+    return (cpActive == 1 && musicAllowed == 0);
+}
+
+%group AppleMusicAutoPlayGuard
+
+%hook AVPlayer
+
+- (void)play {
+    if (CAShouldBlockUnsolicitedAppleMusicNow()) {
+        CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Blocked unsolicited background CarPlay AVPlayer.play inside com.apple.Music!");
+        return;
+    }
+    %orig;
+}
+
+- (void)playImmediatelyAtRate:(float)rate {
+    if (rate > 0.0f && CAShouldBlockUnsolicitedAppleMusicNow()) {
+        CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Blocked unsolicited background CarPlay playImmediatelyAtRate inside com.apple.Music!");
+        return;
+    }
+    %orig;
+}
+
+- (void)setRate:(float)rate {
+    if (rate > 0.0f && CAShouldBlockUnsolicitedAppleMusicNow()) {
+        CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Blocked unsolicited background CarPlay setRate(%.1f) inside com.apple.Music!", rate);
+        %orig(0.0f);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%end // group AppleMusicAutoPlayGuard
+
 %ctor {
     @autoreleasepool {
         NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
+        if ([bundleID isEqualToString:@"com.apple.Music"]) {
+            %init(AppleMusicAutoPlayGuard);
+            return;
+        }
         if ([bundleID isEqualToString:@"com.apple.Preferences"]) {
             dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
             [CAPrefs shared];
@@ -1652,7 +1887,7 @@ static void CAInstallCarKitSettingsBundleHooksIfNeeded(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.3.2 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

@@ -743,6 +743,9 @@
     rec.targetFrame = frame;
     rec.targetOrientation = orientation;
     rec.targetDisplayConfig = displayConfig ?: rec.originalDisplayConfig;
+    if (rec.bundleID.length) {
+        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|0" toBundleID:rec.bundleID];
+    }
 }
 
 - (void)unregisterHostedScene:(FBScene *)scene restoreToMainScreen:(BOOL)restore {
@@ -751,23 +754,23 @@
     if (!rec) return;
 
     NSString *bid = rec.bundleID ?: [CAAppLauncher bundleIDForScene:scene];
-    // If Waze Mod background keep-alive is active (e.g. user maximized YouTube full-screen),
-    // keep Waze's scene alive in background instead of suspending it!
-    if (restore && bid.length && [self.keepAliveBundleIDs containsObject:bid] &&
-        [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground) {
+    // If Waze / Google Maps headless GPS keep-alive is active for 1-Screen Speed Bubble,
+    // shrink scene to tiny 180x180 & pause Metal/GL display links (0% GPU) while keeping GPS live!
+    if (restore && bid.length && [self.keepAliveBundleIDs containsObject:bid] && [CAPrefs shared].enabled) {
         rec.isBackgroundKeepAliveOnly = YES;
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration]
             ?: rec.originalDisplayConfig;
         rec.targetDisplayConfig = mainDisp;
-        rec.targetFrame = CGRectMake(0, 0, 390, 480);
+        rec.targetFrame = CGRectMake(0, 0, 180, 180);
         rec.targetOrientation = UIInterfaceOrientationPortrait;
-        CALogInfo(@"WAZE", @"Keeping %@ scene (%@) alive in background for continuous GPS, voice & Floating Bubble.",
+        CALogInfo(@"WAZE", @"Keeping %@ (%@) in 0%%-GPU headless GPS mode for 1-Screen Speed Bubble.",
                   bid, scene.identifier);
         @try {
             [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
                 [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
             }];
         } @catch (__unused NSException *e) {}
+        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bid];
         return;
     }
 
@@ -813,31 +816,47 @@
     }
 }
 
-- (void)setBackgroundKeepAliveEnabled:(BOOL)keepAlive forBundleID:(NSString *)bundleID {
+- (void)setHeadlessBubbleGPSActive:(BOOL)active forMapBundleID:(NSString *)bundleID {
     if (!bundleID.length) return;
-    if (keepAlive) {
-        if (![self isAppInstalled:bundleID] || ![CAPrefs shared].wazeKeepAliveBackground) return;
+    if (active) {
+        if (![self isAppInstalled:bundleID] || [self wasAppRecentlyClosedByUser:bundleID]) return;
         [self.keepAliveBundleIDs addObject:bundleID];
+
         FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
-        if (existing && [self isSceneActivelyHosted:existing]) {
-            return; // Already actively hosted in a pane
+        if (existing) {
+            CAHostedSceneRecord *curRec = self.hostedRecords[existing.identifier];
+            if (curRec && !curRec.isBackgroundKeepAliveOnly) {
+                // Currently visible on screen in a pane — do NOT put into headless mode!
+                [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|0" toBundleID:bundleID];
+                return;
+            }
         }
-        // Bootstrap or keep Waze Mod alive quietly in background
+
         [self acquirePhoneSceneForBundleID:bundleID completion:^(FBScene *scene, NSError *error) {
             if (!scene || error || ![self.keepAliveBundleIDs containsObject:bundleID]) return;
-            if ([self isSceneActivelyHosted:scene]) return;
+            CAHostedSceneRecord *curRec = self.hostedRecords[scene.identifier];
+            if (curRec && !curRec.isBackgroundKeepAliveOnly) return;
+
             CAHostedSceneRecord *rec = [self ensureRecordForScene:scene];
             rec.bundleID = bundleID;
             rec.isBackgroundKeepAliveOnly = YES;
             rec.targetDisplayConfig = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
-            rec.targetFrame = CGRectMake(0, 0, 390, 480);
+            rec.targetFrame = CGRectMake(0, 0, 180, 180);
             rec.targetOrientation = UIInterfaceOrientationPortrait;
             @try {
                 [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
                     [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
                 }];
             } @catch (__unused NSException *e) {}
-            CALogInfo(@"WAZE", @"Activated background keep-alive on %@ (%@)", bundleID, scene.identifier);
+            [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                CAHostedSceneRecord *r2 = self.hostedRecords[scene.identifier];
+                if (r2 && r2.isBackgroundKeepAliveOnly) {
+                    [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+                }
+            });
+            CALogInfo(@"WAZE", @"Activated 0%%-GPU headless GPS provider on %@ (%@) for 1-Screen Speed Bubble.",
+                      bundleID, scene.identifier);
         }];
     } else {
         [self.keepAliveBundleIDs removeObject:bundleID];
@@ -853,6 +872,48 @@
             }
         }
     }
+}
+
+- (void)evictIdleBackgroundBridgedAppsExcluding:(NSSet<NSString *> *)keepBundleIDs {
+    Class pmCls = NSClassFromString(@"FBProcessManager");
+    if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
+
+    NSMutableSet<NSString *> *candidates = [NSMutableSet setWithArray:([CAPrefs shared].bridgedBundleIDs ?: @[])];
+    [candidates addObjectsFromArray:@[
+        @"com.facebook.Facebook",
+        @"com.facebook.Messenger",
+        @"com.apple.mobilesafari",
+        @"ph.telegra.Telegraph"
+    ]];
+
+    for (NSString *bid in candidates) {
+        if (!bid.length) continue;
+        if (keepBundleIDs && [keepBundleIDs containsObject:bid]) continue;
+        if ([self.keepAliveBundleIDs containsObject:bid]) continue;
+        if ([self isBundleIDFrontmostOnUnlockedPhone:bid]) continue;
+
+        BOOL activelyHosted = NO;
+        for (CAHostedSceneRecord *rec in [self.hostedRecords allValues]) {
+            if ([rec.bundleID isEqualToString:bid]) {
+                activelyHosted = YES;
+                break;
+            }
+        }
+        if (activelyHosted) continue;
+
+        NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:bid];
+        for (FBProcess *p in procs) {
+            if (p.isRunning && p.pid > 1) {
+                CALogInfo(@"MEM", @"[RAM-OPTIMIZER] Evicting idle background app %@ (pid=%d) to free RAM for Split-Screen.",
+                          bid, p.pid);
+                kill(p.pid, SIGTERM);
+            }
+        }
+    }
+}
+
+- (void)setBackgroundKeepAliveEnabled:(BOOL)keepAlive forBundleID:(NSString *)bundleID {
+    [self setHeadlessBubbleGPSActive:keepAlive forMapBundleID:bundleID];
 }
 
 - (BOOL)isSceneActivelyHosted:(FBScene *)scene {

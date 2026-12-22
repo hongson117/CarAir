@@ -307,8 +307,8 @@
     _dividerTouchBar.hidden = YES;
 
     _dividerLine = [[UIView alloc] initWithFrame:CGRectZero];
-    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.45];
-    _dividerLine.layer.cornerRadius = 2.0;
+    _dividerLine.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+    _dividerLine.layer.cornerRadius = 2.5;
     [_dividerTouchBar addSubview:_dividerLine];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDividerPan:)];
@@ -317,6 +317,11 @@
     UITapGestureRecognizer *dblTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(swapSplitPanes)];
     dblTap.numberOfTapsRequired = 2;
     [_dividerTouchBar addGestureRecognizer:dblTap];
+
+    UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(presentInlineAppPickerMenu)];
+    singleTap.numberOfTapsRequired = 1;
+    [singleTap requireGestureRecognizerToFail:dblTap];
+    [_dividerTouchBar addGestureRecognizer:singleTap];
 
     UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleDividerLongPress:)];
     longPress.minimumPressDuration = 0.75;
@@ -641,15 +646,19 @@
             CGFloat pad = 3.0;
             CGFloat gap = 10.0;
             CGFloat usableW = b.size.width - (pad * 2.0) - gap;
-            CGFloat leftW = floor(usableW * self.splitRatio);
+            CGFloat effRatio = self.splitRatio;
+            if (b.size.width < 450.0) {
+                effRatio = MIN(0.65, MAX(0.35, effRatio));
+            }
+            CGFloat leftW = floor(usableW * effRatio);
             CGFloat rightW = usableW - leftW;
             CGFloat h = b.size.height - (pad * 2.0);
 
             self.leftPane.frame = CGRectMake(pad, pad, leftW, h);
             CGFloat divX = pad + leftW;
             self.dividerTouchBar.frame = CGRectMake(divX - 8.0, 0, gap + 16.0, b.size.height);
-            self.dividerLine.frame = CGRectMake((self.dividerTouchBar.bounds.size.width - 4.0) * 0.5,
-                                                (b.size.height - 46.0) * 0.5, 4.0, 46.0);
+            self.dividerLine.frame = CGRectMake((self.dividerTouchBar.bounds.size.width - 5.0) * 0.5,
+                                                (b.size.height - 52.0) * 0.5, 5.0, 52.0);
             self.rightPane.frame = CGRectMake(divX + gap, pad, rightW, h);
         }
         if (self.pickerBackdrop) {
@@ -825,6 +834,12 @@
         [self closeOtherRunningNavigationAppsExcept:lBid];
     }
 
+    // Proactively evict idle background heavy apps (Facebook, Safari, etc.) to prevent Jetsam RAM thrashing in 2-Screen!
+    NSMutableSet<NSString *> *keepSet = [NSMutableSet set];
+    if (lBid.length) [keepSet addObject:lBid];
+    if (rBid.length) [keepSet addObject:rBid];
+    [[CAAppLauncher shared] evictIdleBackgroundBridgedAppsExcluding:keepSet];
+
     CALogInfo(@"SPLIT", @"Opened Split-Screen: Left=%@ (%@) | Right=%@ (%@) (ratio=%.2f, wsBounds=%@)",
               lBid, NSStringFromCGRect(self.leftPane.frame),
               rBid, NSStringFromCGRect(self.rightPane.frame),
@@ -989,77 +1004,99 @@
     card.layer.borderWidth = 1.0;
     card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
 
-    // Row 1: [🎬 Full Phim] [🗺 Waze] [📍 Google Maps] [⇄ Đảo] [⌨ Phím] [Đóng]
+    // Row 1: [▢ Về 1 Màn / ◫ Chia 2 Màn] [🎬 Full] [🗺 Waze] [📍 G.Maps] [⇄ Đảo] [Đóng]
     NSString *curMap = [self preferredMapBundleID];
     BOOL isWaze = [curMap isEqualToString:@"com.waze.iphone"];
     BOOL isGMaps = [curMap isEqualToString:@"com.google.Maps"];
+    BOOL isSplitNow = (self.mode == CAWorkspaceModeSplitScreen);
 
-    CGFloat topY = 8.0;
-    CGFloat gap = 5.0;
-    CGFloat closeW = 46.0;
-    CGFloat availPillsW = cardW - 20.0 - closeW - gap * 5.0;
-    CGFloat fullBtnW = floor(availPillsW * 0.24);
-    CGFloat mapBtnW = floor(availPillsW * 0.24);
-    CGFloat toolBtnW = floor((availPillsW - fullBtnW - mapBtnW * 2.0) * 0.5);
+    CGFloat topY = 7.0;
+    CGFloat gap = 4.0;
+    CGFloat closeW = 44.0;
+    CGFloat availPillsW = cardW - 18.0 - closeW - gap * 5.0;
+    CGFloat modeBtnW = floor(availPillsW * 0.25);
+    CGFloat fullBtnW = floor(availPillsW * 0.17);
+    CGFloat mapBtnW  = floor(availPillsW * 0.21);
+    CGFloat swapBtnW = availPillsW - modeBtnW - fullBtnW - mapBtnW * 2.0;
 
-    UIButton *cinemaBtn = [self makeQuickActionPillWithTitle:@"🎬 Full Phim"
+    UIButton *modeToggleBtn = [self makeQuickActionPillWithTitle:(isSplitNow ? @"▢ Về 1 Màn" : @"◫ Chia 2 Màn")
+                                                          active:YES
+                                                          action:@selector(handleQuickToggleModeFromSheet)];
+    modeToggleBtn.frame = CGRectMake(9.0, topY, modeBtnW, 27.0);
+
+    UIButton *cinemaBtn = [self makeQuickActionPillWithTitle:@"🎬 Full"
                                                       active:self.cinemaFullscreenActive
                                                       action:@selector(handleQuickOpenCinemaFromSheet)];
-    cinemaBtn.frame = CGRectMake(10.0, topY, fullBtnW, 28.0);
+    cinemaBtn.frame = CGRectMake(CGRectGetMaxX(modeToggleBtn.frame) + gap, topY, fullBtnW, 27.0);
 
     UIButton *wazeBtn = [self makeQuickActionPillWithTitle:@"🗺 Waze" active:isWaze action:@selector(handleQuickPickWaze)];
-    wazeBtn.frame = CGRectMake(CGRectGetMaxX(cinemaBtn.frame) + gap, topY, mapBtnW, 28.0);
+    wazeBtn.frame = CGRectMake(CGRectGetMaxX(cinemaBtn.frame) + gap, topY, mapBtnW, 27.0);
 
     UIButton *gmapsBtn = [self makeQuickActionPillWithTitle:@"📍 G.Maps" active:isGMaps action:@selector(handleQuickPickGoogleMaps)];
-    gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 28.0);
+    gmapsBtn.frame = CGRectMake(CGRectGetMaxX(wazeBtn.frame) + gap, topY, mapBtnW, 27.0);
 
     UIButton *swapBtn = [self makeQuickActionPillWithTitle:@"⇄ Đảo" active:NO action:@selector(handleQuickSwapFromSheet)];
-    swapBtn.frame = CGRectMake(CGRectGetMaxX(gmapsBtn.frame) + gap, topY, toolBtnW, 28.0);
-
-    UIButton *kbBtn = [self makeQuickActionPillWithTitle:@"⌨ Phím" active:self.onCarKeyboardVisible action:@selector(handleQuickKeyboardFromSheet)];
-    kbBtn.frame = CGRectMake(CGRectGetMaxX(swapBtn.frame) + gap, topY, toolBtnW, 28.0);
+    swapBtn.frame = CGRectMake(CGRectGetMaxX(gmapsBtn.frame) + gap, topY, swapBtnW, 27.0);
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.42 blue:0.40 alpha:1.0] forState:UIControlStateNormal];
-    closeBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
-    closeBtn.frame = CGRectMake(cardW - 10.0 - closeW, topY, closeW, 28.0);
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    closeBtn.frame = CGRectMake(cardW - 9.0 - closeW, topY, closeW, 27.0);
     [closeBtn addTarget:self action:@selector(dismissInlinePicker) forControlEvents:UIControlEventTouchUpInside];
 
-    // Row 2: [🫧 Bong bóng: Tự tắt/mở (1 cửa) / TẮT / Luôn hiện] + [⏹ Tắt hẳn Bản đồ]
+    // Row 2: [50:50] [60:40] [⌨ Phím] [🫧 Bong bóng] [⏹ Tắt Map]
     NSInteger bMode = [CAPrefs shared].bubbleDisplayMode;
-    NSString *mapName = [[CAAppLauncher shared] displayNameForBundleID:curMap];
-    NSString *bubTitle = (bMode == 0) ? @"🫧 Bong bóng: TẮT"
-                       : ((bMode == 2) ? [NSString stringWithFormat:@"🫧 Luôn hiện (%@)", mapName]
-                                       : [NSString stringWithFormat:@"🫧 Tự tắt/mở (%@)", mapName]);
-    CGFloat row2Y = 41.0;
-    CGFloat bubW = floor((cardW - 20.0 - gap) * 0.56);
-    CGFloat killW = (cardW - 20.0 - gap) - bubW;
+    NSString *bubTitle = (bMode == 0) ? @"🫧 B.Bóng: TẮT" : @"🫧 B.Bóng: BẬT";
+    CGFloat row2Y = 38.0;
+    CGFloat r2Avail = cardW - 18.0 - gap * 4.0;
+    CGFloat r50W  = floor(r2Avail * 0.14);
+    CGFloat r60W  = floor(r2Avail * 0.14);
+    CGFloat kbW   = floor(r2Avail * 0.16);
+    CGFloat bubW  = floor(r2Avail * 0.30);
+    CGFloat killW = r2Avail - r50W - r60W - kbW - bubW;
+
+    UIButton *ratio50Btn = [self makeQuickActionPillWithTitle:@"50:50"
+                                                       active:(fabs(self.splitRatio - 0.50) < 0.04)
+                                                       action:@selector(handleQuickRatio50FromSheet)];
+    ratio50Btn.frame = CGRectMake(9.0, row2Y, r50W, 26.0);
+
+    UIButton *ratio60Btn = [self makeQuickActionPillWithTitle:@"60:40"
+                                                       active:(fabs(self.splitRatio - 0.60) < 0.06)
+                                                       action:@selector(handleQuickRatio60FromSheet)];
+    ratio60Btn.frame = CGRectMake(CGRectGetMaxX(ratio50Btn.frame) + gap, row2Y, r60W, 26.0);
+
+    UIButton *kbBtn = [self makeQuickActionPillWithTitle:@"⌨ Phím"
+                                                  active:self.onCarKeyboardVisible
+                                                  action:@selector(handleQuickKeyboardFromSheet)];
+    kbBtn.frame = CGRectMake(CGRectGetMaxX(ratio60Btn.frame) + gap, row2Y, kbW, 26.0);
 
     UIButton *bubbleToggleBtn = [self makeQuickActionPillWithTitle:bubTitle
                                                             active:(bMode != 0)
                                                             action:@selector(handleQuickToggleBubbleModeFromSheet)];
-    bubbleToggleBtn.frame = CGRectMake(10.0, row2Y, bubW, 27.0);
+    bubbleToggleBtn.frame = CGRectMake(CGRectGetMaxX(kbBtn.frame) + gap, row2Y, bubW, 26.0);
 
     BOOL wazeRunning = [[CAAppLauncher shared] isProcessRunningForBundleID:@"com.waze.iphone"];
     BOOL gmapsRunning = [[CAAppLauncher shared] isProcessRunningForBundleID:@"com.google.Maps"];
-    NSString *killTitle = wazeRunning ? @"⏹ Tắt hẳn Waze"
-                        : (gmapsRunning ? @"⏹ Tắt Google Maps" : @"⏹ Đóng khung Bản đồ");
+    NSString *killTitle = wazeRunning ? @"⏹ Tắt Waze"
+                        : (gmapsRunning ? @"⏹ Tắt G.Maps" : @"⏹ Đóng Map");
     UIButton *killMapBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [killMapBtn setTitle:killTitle forState:UIControlStateNormal];
     [killMapBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.55 blue:0.52 alpha:1.0] forState:UIControlStateNormal];
-    killMapBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    killMapBtn.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
     killMapBtn.backgroundColor = [UIColor colorWithRed:0.35 green:0.08 blue:0.10 alpha:0.85];
     killMapBtn.layer.cornerRadius = 8.0;
     killMapBtn.layer.borderWidth = 1.0;
     killMapBtn.layer.borderColor = [UIColor colorWithRed:1.0 green:0.36 blue:0.34 alpha:0.48].CGColor;
-    killMapBtn.frame = CGRectMake(CGRectGetMaxX(bubbleToggleBtn.frame) + gap, row2Y, killW, 27.0);
+    killMapBtn.frame = CGRectMake(CGRectGetMaxX(bubbleToggleBtn.frame) + gap, row2Y, killW, 26.0);
     [killMapBtn addTarget:self action:@selector(handleQuickKillMapFromSheet) forControlEvents:UIControlEventTouchUpInside];
 
+    // Row 3: 4 Direct App-Assignment Tabs right on CarPlay Screen (zero need to touch iPhone!)
     UISegmentedControl *sideSeg = [[UISegmentedControl alloc] initWithItems:@[
-        @"🎬 Mở Full 1 Màn",
-        @"Khung Trái",
-        @"Khung Phải (Map)"
+        @"1 Màn",
+        @"Màn 1 (Trái)",
+        @"Màn 2 (Phải)",
+        @"🎬 Full Phim"
     ]];
     if (@available(iOS 13.0, *)) {
         sideSeg.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -1068,20 +1105,23 @@
     }
     [sideSeg setTitleTextAttributes:@{
         NSForegroundColorAttributeName : [UIColor colorWithWhite:0.92 alpha:1.0],
-        NSFontAttributeName : [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold]
+        NSFontAttributeName : [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold]
     } forState:UIControlStateNormal];
     [sideSeg setTitleTextAttributes:@{
         NSForegroundColorAttributeName : [UIColor whiteColor],
-        NSFontAttributeName : [UIFont systemFontOfSize:11.0 weight:UIFontWeightHeavy]
+        NSFontAttributeName : [UIFont systemFontOfSize:10.5 weight:UIFontWeightHeavy]
     } forState:UIControlStateSelected];
     NSInteger defaultSlot = (self.mode == CAWorkspaceModeSingleApp) ? 0 : self.pickerTargetSlot;
-    if (defaultSlot < 0 || defaultSlot > 2) defaultSlot = 0;
+    if (self.mode == CAWorkspaceModeSplitScreen && (defaultSlot != 1 && defaultSlot != 2)) {
+        defaultSlot = 1;
+    }
+    if (defaultSlot < 0 || defaultSlot > 3) defaultSlot = 0;
     self.pickerTargetSlot = defaultSlot;
     sideSeg.selectedSegmentIndex = defaultSlot;
-    sideSeg.frame = CGRectMake(10.0, 73.0, cardW - 20.0, 27.0);
+    sideSeg.frame = CGRectMake(9.0, 69.0, cardW - 18.0, 27.0);
     [sideSeg addTarget:self action:@selector(handlePickerSideChanged:) forControlEvents:UIControlEventValueChanged];
 
-    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 105.0, cardW - 16.0, cardH - 111.0)];
+    UIScrollView *listScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8.0, 101.0, cardW - 16.0, cardH - 107.0)];
     NSMutableArray<CAAppEntry *> *apps = [NSMutableArray arrayWithArray:[[CAAppLauncher shared] bridgedAppEntries]];
     // Also surface any newly installed movie/sport app (TorrPlayer, Aces, IPTV, VLC, SenPlayer...) automatically!
     NSMutableSet<NSString *> *seenBids = [NSMutableSet set];
@@ -1131,12 +1171,15 @@
     NSInteger rows = (NSInteger)((apps.count + cols - 1) / cols);
     listScroll.contentSize = CGSizeMake(cardW - 16.0, rows * cellH + 8.0);
 
+    [card addSubview:modeToggleBtn];
     [card addSubview:cinemaBtn];
     [card addSubview:wazeBtn];
     [card addSubview:gmapsBtn];
     [card addSubview:swapBtn];
-    [card addSubview:kbBtn];
     [card addSubview:closeBtn];
+    [card addSubview:ratio50Btn];
+    [card addSubview:ratio60Btn];
+    [card addSubview:kbBtn];
     [card addSubview:bubbleToggleBtn];
     [card addSubview:killMapBtn];
     [card addSubview:sideSeg];
@@ -1144,6 +1187,27 @@
     [backdrop addSubview:card];
     [self.view addSubview:backdrop];
     self.pickerBackdrop = backdrop;
+}
+
+- (void)handleQuickToggleModeFromSheet {
+    [self dismissInlinePicker];
+    [self toggleSplitScreen];
+}
+
+- (void)handleQuickRatio50FromSheet {
+    [self dismissInlinePicker];
+    if (self.mode != CAWorkspaceModeSplitScreen) {
+        [self toggleSplitScreen];
+    }
+    [self applySplitRatio:0.50 animated:YES];
+}
+
+- (void)handleQuickRatio60FromSheet {
+    [self dismissInlinePicker];
+    if (self.mode != CAWorkspaceModeSplitScreen) {
+        [self toggleSplitScreen];
+    }
+    [self applySplitRatio:0.60 animated:YES];
 }
 
 - (void)handleQuickToggleBubbleModeFromSheet {
@@ -1296,8 +1360,19 @@
         [[CAPrefs shared] setApp:bid bridged:YES];
     }
 
-    // Slot 0: Open ANY chosen app (YouTube, TorrPlayer, Aces, IPTV, Safari...) in 100% Full-Max Cinema Mode!
+    // Slot 0: Open chosen app in normal 1-Screen (keeping Left CarPlay Toolbar visible!)
     if (slot == 0) {
+        if (self.cinemaFullscreenActive) {
+            [self setCinemaFullscreenActive:NO animated:NO];
+        }
+        [self openSingleApp:bid];
+        if (self.cinemaFullscreenActive) {
+            [self setCinemaFullscreenActive:NO animated:NO];
+        }
+        return;
+    }
+    // Slot 3: Open ANY chosen app (YouTube, TorrPlayer, Aces, IPTV, Safari...) directly in Full-Screen!
+    if (slot == 3) {
         [[CAPrefs shared] selectPreferredCinemaBundleID:bid];
         [self openCinemaFullscreenWithApp:bid];
         return;

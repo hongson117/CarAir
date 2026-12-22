@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <notify.h>
 #include <unistd.h>
 
 static BOOL CARootWindowCanShowWhileLocked(__unused id self, __unused SEL _cmd) {
@@ -55,8 +56,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign, readwrite) BOOL isWirelessSession;
 @property (nonatomic, assign, readwrite) BOOL isDockOnRight;
 @property (nonatomic, assign, readwrite) CGRect currentContentFrame;
+@property (nonatomic, assign, readwrite) CGRect currentFullScreenFrame;
 @property (nonatomic, assign, readwrite) CGSize currentFullScreenSize;
 @property (nonatomic, copy) NSString *currentScreenID;
+@property (nonatomic, assign) BOOL userAllowedAppleMusicThisSession;
+@property (nonatomic, assign) int carPlayActiveNotifyToken;
+@property (nonatomic, assign) int appleMusicAllowedNotifyToken;
 
 // Single Full-Display UIRootSceneWindow on External CADisplay (CBSpringBoard16 Proven Architecture!)
 // Never mutates UIRootSceneWindow.frame and never assigns rootViewController (preventing 0x0 bounds collapse!).
@@ -110,21 +115,97 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self = [super init];
     if (self) {
         _currentContentFrame = CGRectMake(58, 0, 742, 480);
+        _currentFullScreenFrame = CGRectMake(0, 0, 800, 480);
         _currentFullScreenSize = CGSizeMake(800, 480);
         _savedPhoneBrightness = -1.0;
         _mediaBundlesToResumeOnReturn = [NSMutableSet set];
+        _carPlayActiveNotifyToken = -1;
+        _appleMusicAllowedNotifyToken = -1;
     }
     return self;
 }
 
 - (BOOL)hasActiveCarPlayOrHeadUnitSession {
-    return (self.isConnectedToExternalCarPlay || self.carRootWindow != nil || self.offscreenHeadUnitWindow != nil);
+    return (self.carRootWindow != nil || (self.overlayVisible && self.offscreenHeadUnitWindow != nil));
+}
+
+- (void)updateCurrentFullScreenFrame:(CGRect)fullFrame {
+    if (fullFrame.size.width >= 200.0 && fullFrame.size.height >= 160.0) {
+        self.currentFullScreenFrame = fullFrame;
+    }
+}
+
+- (void)syncAppleMusicGuardDarwinState {
+    if (self.carPlayActiveNotifyToken == -1) {
+        notify_register_check("com.carair.carplay.active", &_carPlayActiveNotifyToken);
+    }
+    if (self.appleMusicAllowedNotifyToken == -1) {
+        notify_register_check("com.carair.music.allowed", &_appleMusicAllowedNotifyToken);
+    }
+    if (self.carPlayActiveNotifyToken != -1) {
+        notify_set_state(self.carPlayActiveNotifyToken, self.isConnectedToExternalCarPlay ? 1 : 0);
+        notify_post("com.carair.carplay.active");
+    }
+    if (self.appleMusicAllowedNotifyToken != -1) {
+        notify_set_state(self.appleMusicAllowedNotifyToken, self.userAllowedAppleMusicThisSession ? 1 : 0);
+        notify_post("com.carair.music.allowed");
+    }
+}
+
+- (void)noteUserExplicitlyOpenedAppleMusic {
+    self.userAllowedAppleMusicThisSession = YES;
+    [self syncAppleMusicGuardDarwinState];
+    CALogInfo(@"AUDIO", @"User explicitly opened com.apple.Music on CarPlay — allowing Apple Music playback for this session.");
+}
+
+- (void)suppressUnsolicitedAppleMusicIfNeeded {
+    if (!self.isConnectedToExternalCarPlay || self.userAllowedAppleMusicThisSession) return;
+    static void (*sMRGetAppPIDFn)(dispatch_queue_t, void (^)(int)) = NULL;
+    static Boolean (*sMRSendCmdFn)(unsigned int, CFDictionaryRef) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        sMRGetAppPIDFn = (void (*)(dispatch_queue_t, void (^)(int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPID");
+        sMRSendCmdFn = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
+    });
+    if (!sMRGetAppPIDFn || !sMRSendCmdFn) return;
+
+    sMRGetAppPIDFn(dispatch_get_main_queue(), ^(int npPid) {
+        if (npPid <= 1 || !self.isConnectedToExternalCarPlay || self.userAllowedAppleMusicThisSession) return;
+        Class pmCls = NSClassFromString(@"FBProcessManager");
+        if (!pmCls) return;
+        NSArray<FBProcess *> *musicProcs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.Music"];
+        for (FBProcess *mp in musicProcs) {
+            if (mp.isRunning && mp.pid == npPid) {
+                sMRSendCmdFn(1 /* kMRPause */, NULL);
+                CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Suppressed unsolicited CarPlay auto-play from com.apple.Music (pid=%d).", npPid);
+                break;
+            }
+        }
+    });
+}
+
+- (void)handleSystemMemoryWarning {
+    if (![self hasActiveCarPlayOrHeadUnitSession]) return;
+    NSMutableSet<NSString *> *keep = [NSMutableSet set];
+    if (self.carWorkspace) {
+        if (self.carWorkspace.activeSingleBundleID.length) [keep addObject:self.carWorkspace.activeSingleBundleID];
+        if (self.carWorkspace.leftBundleID.length) [keep addObject:self.carWorkspace.leftBundleID];
+        if (self.carWorkspace.rightBundleID.length) [keep addObject:self.carWorkspace.rightBundleID];
+    }
+    if (self.activeKeepAliveMapBid.length) [keep addObject:self.activeKeepAliveMapBid];
+    [[CAAppLauncher shared] evictIdleBackgroundBridgedAppsExcluding:keep];
 }
 
 - (void)start {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        void (*mrRegFn)(dispatch_queue_t) = (void (*)(dispatch_queue_t))dlsym(RTLD_DEFAULT, "MRMediaRemoteRegisterForNowPlayingNotifications");
+        if (mrRegFn) {
+            mrRegFn(dispatch_get_main_queue());
+        }
         [self evaluateBootCrashLoopSafeguard];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(handleCarPlayConnectionNotification:)
@@ -133,6 +214,18 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(handlePrefsChanged)
                                                      name:kCAPrefsChangedNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(suppressUnsolicitedAppleMusicIfNeeded)
+                                                     name:@"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification"
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(suppressUnsolicitedAppleMusicIfNeeded)
+                                                     name:@"kMRMediaRemoteNowPlayingApplicationDidChangeNotification"
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleSystemMemoryWarning)
+                                                     name:UIApplicationDidReceiveMemoryWarningNotification
                                                    object:nil];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
@@ -205,18 +298,21 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (CGRect)effectiveCarWorkspaceFrame {
-    if ([self isCinemaFullMaxCurrentlyActive] &&
-        self.currentFullScreenSize.width > 200.0 &&
-        self.currentFullScreenSize.height > 160.0) {
+    if ([self isCinemaFullMaxCurrentlyActive]) {
         // Default Normal Full-Screen: covers Left CarPlay OEM toolbar cleanly at normal scale,
-        // strictly bounded to visible CarPlay point dimensions (e.g. 437x322pt on VinFast VF8 — NEVER pixel size!).
-        CGFloat maxW = self.currentFullScreenSize.width;
-        CGFloat maxH = self.currentFullScreenSize.height;
-        if (self.carRootWindow && self.carRootWindow.bounds.size.width > 200.0) {
-            maxW = MIN(maxW, self.carRootWindow.bounds.size.width);
-            maxH = MIN(maxH, self.carRootWindow.bounds.size.height);
+        // using exact visible CarPlay viewArea frame (e.g. {{194.7, 21.3}, {436.7, 322.0}} on VinFast VF8)
+        // so top-left '← Trở về' button is NEVER hidden behind VF8's left speedometer panel!
+        CGRect ff = self.currentFullScreenFrame;
+        if (ff.size.width < 200.0 || ff.size.height < 160.0) {
+            ff = CGRectMake(0.0, 0.0, self.currentFullScreenSize.width, self.currentFullScreenSize.height);
         }
-        return CGRectMake(0.0, 0.0, maxW, maxH);
+        if (self.carRootWindow && self.carRootWindow.bounds.size.width > 200.0) {
+            CGRect clipped = CGRectIntersection(ff, self.carRootWindow.bounds);
+            if (!CGRectIsNull(clipped) && clipped.size.width >= 180.0 && clipped.size.height >= 150.0) {
+                ff = clipped;
+            }
+        }
+        return ff;
     }
     return self.currentContentFrame;
 }
@@ -301,16 +397,18 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)syncMapBackgroundKeepAlive {
     NSString *desiredMap = (self.carWorkspace ? [self.carWorkspace preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID);
-    BOOL shouldKeep = [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground && (self.carWorkspace != nil);
+    BOOL bubbleNeedsLiveGPS = self.isConnectedToExternalCarPlay && (self.carRootWindow != nil) && [self shouldShowCarBubbleNow];
+    BOOL shouldKeep = [CAPrefs shared].enabled && (self.carWorkspace != nil) &&
+                      (bubbleNeedsLiveGPS || [CAPrefs shared].wazeKeepAliveBackground);
 
     if (self.activeKeepAliveMapBid.length &&
         (!shouldKeep || ![self.activeKeepAliveMapBid isEqualToString:desiredMap])) {
-        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:NO forBundleID:self.activeKeepAliveMapBid];
+        [[CAAppLauncher shared] setHeadlessBubbleGPSActive:NO forMapBundleID:self.activeKeepAliveMapBid];
         self.activeKeepAliveMapBid = nil;
     }
-    if (shouldKeep && desiredMap.length && !self.activeKeepAliveMapBid.length) {
+    if (shouldKeep && desiredMap.length) {
         self.activeKeepAliveMapBid = desiredMap;
-        [[CAAppLauncher shared] setBackgroundKeepAliveEnabled:YES forBundleID:desiredMap];
+        [[CAAppLauncher shared] setHeadlessBubbleGPSActive:YES forMapBundleID:desiredMap];
     }
 }
 
@@ -487,19 +585,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     if (carCAD && fbsCfgCls && [fbsCfgCls instancesRespondToSelector:@selector(initWithCADisplay:isMainDisplay:)]) {
         self.isConnectedToExternalCarPlay = YES;
+        [self syncAppleMusicGuardDarwinState];
         // CRITICAL: NEVER overwrite fullSize (UIKit logical points from CarPlay.app, e.g. 437x322pt visible on VF8)
         // with carCAD.bounds (hardware physical pixels 1920x1080)! Only clamp once rootWin.bounds (640x360pt) is known.
         if (!resolvedKey.length) resolvedKey = screenID.length ? screenID : @"carDisplay";
 
-        CGFloat dockEst = (contentFrame.size.height < 400.0) ? 45.0 : 58.0;
         CGRect visRect = contentFrame;
-        if (dockRight) {
-            visRect.size.width = MIN(fullSize.width - visRect.origin.x, visRect.size.width + dockEst);
-        } else {
-            CGFloat dx = MIN(visRect.origin.x, dockEst);
-            visRect.origin.x -= dx;
-            visRect.size.width += dx;
-        }
 
         BOOL needCreateWindow = (!self.carRootWindow ||
                                  !self.mountedCarDisplayKey.length ||
@@ -673,25 +764,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     [self syncCarRootWindowVisibility];
     [self broadcastStateToCarPlayApp];
-
-    if ([CAPrefs shared].wazeKeepAliveBackground) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self syncMapBackgroundKeepAlive];
-        });
-    }
-}
-
-- (void)sendMediaRemotePlayIfAvailable {
-    static Boolean (*sMRSendCommandFn)(unsigned int, CFDictionaryRef) = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
-        sMRSendCommandFn = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
+    [self suppressUnsolicitedAppleMusicIfNeeded];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self syncMapBackgroundKeepAlive];
+        [self suppressUnsolicitedAppleMusicIfNeeded];
     });
-    if (sMRSendCommandFn) {
-        Boolean sent = sMRSendCommandFn(0 /* kMRPlay */, NULL);
-        CALogInfo(@"CARPLAY", @"[VF8-CAMERA] Dispatched system MRMediaRemoteSendCommand(kMRPlay) -> sent=%d", (int)sent);
-    }
 }
 
 - (void)queryMediaRemotePlayingStateForCameraBorrow {
@@ -748,12 +825,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     NSArray<NSNumber *> *delays = @[@(0.28), @(1.05), @(1.90)];
     for (NSUInteger i = 0; i < delays.count; i++) {
         NSTimeInterval d = [delays[i] doubleValue];
-        BOOL sendSystemMR = (i == 0 && mrNeedsPlay);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
-            if (sendSystemMR) {
-                [self sendMediaRemotePlayIfAvailable];
-            }
+            // NEVER call global MRMediaRemoteSendCommand(kMRPlay, NULL) — it triggers Apple Music when YouTube isn't NowPlaying!
+            // Always resume ONLY the hosted media app directly via in-process UDP MEDIA_CAR_RETURN!
             for (NSString *bid in allMediaTargets) {
                 [[CAIPCBridge shared] sendKeyboardCommand:@"MEDIA_CAR_RETURN" toBundleID:bid];
             }
@@ -1104,6 +1179,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.overlayVisible = NO;
     self.isConnectedToExternalCarPlay = NO;
     self.isWirelessSession = NO;
+    self.userAllowedAppleMusicThisSession = NO;
+    [self syncAppleMusicGuardDarwinState];
     self.currentScreenID = nil;
     self.bootAutoOpenSuppressed = NO;
     self.carScreenTemporarilyUnavailable = NO;
