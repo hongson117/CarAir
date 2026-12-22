@@ -998,25 +998,9 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
 #pragma mark - SpringBoard CoreLocation GPS Fallback
 
 - (void)setGPSFallbackActive:(BOOL)active {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.gpsActive == active) return;
-        self.gpsActive = active;
-        if (active) {
-            if (!self.locationManager) {
-                CLLocationManager *lm = [[CLLocationManager alloc] init];
-                lm.delegate = self;
-                // Lightweight NearestTenMeters + 3m filter prevents 100Hz IMU sensor-fusion CPU heat in SpringBoard!
-                lm.desiredAccuracy = kCLLocationAccuracyNearestTenMeters;
-                lm.distanceFilter = 3.0;
-                self.locationManager = lm;
-            }
-            [self.locationManager startUpdatingLocation];
-            CALogInfo(@"WAZE", @"Started lightweight SpringBoard GPS speed fallback while Floating Bubble is visible.");
-        } else {
-            [self.locationManager stopUpdatingLocation];
-            CALogInfo(@"WAZE", @"Stopped SpringBoard GPS speed fallback (Bubble hidden / inactive -> 0%% GPS CPU).");
-        }
-    });
+    // On iOS 16.7.12, SpringBoard does not hold locationd entitlement; speed & limits are fed cleanly by
+    // CarAirClient's universal CLLocationManager + Waze hooks (NAV_GPS / WAZE) with zero dead SpringBoard XPC churn!
+    self.gpsActive = active;
 }
 
 - (void)locationManager:(__unused CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {

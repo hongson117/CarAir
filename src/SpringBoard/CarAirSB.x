@@ -20,7 +20,7 @@
     [[CAIPCBridge shared] start];
     [[CACarPlayManager shared] start];
     [[CAHeadUnitServer shared] start];
-        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.4.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d).",
+        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.4.3 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -249,7 +249,7 @@ static void CAInstallPostLockRenderUnblankGuard(void) {
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
         CAInstallPostLockRenderUnblankGuard();
-        CALogInfo(@"BOOT", @"CarAirSB v2.4.2 initialized SpringBoard UIRootSceneWindow host + VF8 UIScreen Taskbar + Clean 1-Screen Mode Sync.");
+        CALogInfo(@"BOOT", @"CarAirSB v2.4.3 initialized SpringBoard UIRootSceneWindow host + 0-FPS 1-Screen Map Freeze + Clean CarPlay-Exit Nav Shutdown.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{

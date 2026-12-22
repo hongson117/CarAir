@@ -618,7 +618,7 @@ static inline void CASetLabelTextIfChanged(UILabel *lbl, NSString *txt) {
 }
 
 - (void)handleSingleTap {
-    CALogInfo(@"BUBBLE", @"Single-tapped Unified Bubble -> opening Split-Screen with %@", [self resolvedActiveMapBundleID]);
+    CALogInfo(@"BUBBLE", @"Single-tapped Unified Bubble (%@) -> opening Quick Picker", [self resolvedActiveMapBundleID]);
     if (self.onSingleTap) {
         self.onSingleTap();
     }

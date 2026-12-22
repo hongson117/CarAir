@@ -92,6 +92,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign) NSTimeInterval carScreenUnavailableSince;
 @property (nonatomic, assign) BOOL shouldAutoResumeMediaOnScreenReturn;
 @property (nonatomic, strong) NSMutableSet<NSString *> *mediaBundlesToResumeOnReturn;
+@property (nonatomic, strong) NSMutableSet<NSString *> *navAppsUsedInCarPlaySession;
 @property (nonatomic, assign) NSTimeInterval savedSnapshotAt;
 @property (nonatomic, assign) BOOL savedOverlayVisible;
 @property (nonatomic, assign) CAWorkspaceMode savedMode;
@@ -123,6 +124,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         _currentFullScreenSize = CGSizeMake(800, 480);
         _savedPhoneBrightness = -1.0;
         _mediaBundlesToResumeOnReturn = [NSMutableSet set];
+        _navAppsUsedInCarPlaySession = [NSMutableSet set];
         _carPlayActiveNotifyToken = -1;
         _appleMusicAllowedNotifyToken = -1;
     }
@@ -147,7 +149,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.2";
+    NSString * const kExpectedVer = @"2.4.3";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -1324,6 +1326,15 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         [[CAIPCBridge shared] setGPSFallbackActive:NO];
     }
 
+    // Collect navigation apps used during this CarPlay session so they stop GPS cleanly on CarPlay exit
+    NSMutableSet<NSString *> *navToClose = [self.navAppsUsedInCarPlaySession mutableCopy] ?: [NSMutableSet set];
+    if (self.carWorkspace) {
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.leftBundleID]) [navToClose addObject:self.carWorkspace.leftBundleID];
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.rightBundleID]) [navToClose addObject:self.carWorkspace.rightBundleID];
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID]) [navToClose addObject:self.carWorkspace.activeSingleBundleID];
+    }
+    [self.navAppsUsedInCarPlaySession removeAllObjects];
+
     if (self.carWorkspace) {
         [self.carWorkspace teardownAllHostedScenesAndRestore:YES];
         [self.carWorkspace willMoveToParentViewController:nil];
@@ -1331,6 +1342,15 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         [self.carWorkspace removeFromParentViewController];
         self.carWorkspace = nil;
     }
+
+    if (![CADeskSimulatorManager shared].isPresentingSimulator && ![CAPrefs shared].wazeKeepAliveBackground) {
+        for (NSString *navBid in navToClose) {
+            if ([[CAAppLauncher shared] isProcessRunningForBundleID:navBid]) {
+                [[CAAppLauncher shared] closeAppOnCarPlayDetach:navBid];
+            }
+        }
+    }
+
     [self teardownCarDisplayWindowsOnly];
     if (self.offscreenHeadUnitWindow) {
         self.offscreenHeadUnitWindow.hidden = YES;
@@ -1339,7 +1359,15 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     [self broadcastStateToCarPlayApp];
 }
 
-- (void)splitWorkspaceDidUpdateState:(__unused CASplitWorkspaceViewController *)workspace {
+- (void)splitWorkspaceDidUpdateState:(CASplitWorkspaceViewController *)workspace {
+    if (self.isConnectedToExternalCarPlay && workspace) {
+        if (workspace.mode == CAWorkspaceModeSplitScreen) {
+            if ([CAPrefs isNavigationBundleID:workspace.leftBundleID]) [self.navAppsUsedInCarPlaySession addObject:workspace.leftBundleID];
+            if ([CAPrefs isNavigationBundleID:workspace.rightBundleID]) [self.navAppsUsedInCarPlaySession addObject:workspace.rightBundleID];
+        } else if (workspace.mode == CAWorkspaceModeSingleApp && [CAPrefs isNavigationBundleID:workspace.activeSingleBundleID]) {
+            [self.navAppsUsedInCarPlaySession addObject:workspace.activeSingleBundleID];
+        }
+    }
     [self syncCarRootWindowVisibility];
     [self syncMapBackgroundKeepAlive];
     [self snapshotActiveSessionForWirelessResume];

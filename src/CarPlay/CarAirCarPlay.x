@@ -547,7 +547,7 @@ static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
                       [reason isEqualToString:@"screenDidBecomeAvailable"] ||
                       [reason isEqualToString:@"prefsChanged"]);
     if (!forceSend && gLastSentAttachMetrics && [metrics isEqualToString:gLastSentAttachMetrics] &&
-        (now - gLastSentAttachTime) < 1.0) {
+        (now - gLastSentAttachTime) < 60.0) {
         return;
     }
     gLastSentAttachMetrics = [metrics copy];
@@ -941,7 +941,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.2|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1541,13 +1541,13 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.2 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.3 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.2|%d", getpid()]);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.2|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

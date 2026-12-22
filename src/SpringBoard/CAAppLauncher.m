@@ -580,6 +580,33 @@
             CALogWarn(@"SCENE", @"suspendBackgroundedApp(%@) exception: %@", bundleID, e);
         }
     }
+    if ([CAPrefs isNavigationBundleID:bundleID]) {
+        // Freeze map CADisplayLink / MTKView / GLKView (0 FPS / 0% GPU) while keeping pure GPS & speed-limit telemetry alive in 1-Screen!
+        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+    }
+}
+
+- (void)terminateProcessForBundleID:(NSString *)bundleID reasonTag:(NSString *)reasonTag {
+    // Safe POSIX termination via FBProcess.pid (NEVER call FBSystemService terminateApplication:forReason:0!)
+    Class pmCls = NSClassFromString(@"FBProcessManager");
+    if (pmCls && [pmCls respondsToSelector:@selector(sharedInstance)]) {
+        NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
+        for (FBProcess *p in procs) {
+            int pid = p.pid;
+            if (p.isRunning && pid > 1) {
+                CALogInfo(@"SCENE", @"%@ for %@ -> sending SIGTERM to pid=%d", reasonTag, bundleID, pid);
+                kill(pid, SIGTERM);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    NSArray<FBProcess *> *still = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
+                    for (FBProcess *sp in still) {
+                        if (sp.isRunning && sp.pid == pid) {
+                            kill(pid, SIGKILL);
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 - (void)closeAppCompletely:(NSString *)bundleID {
@@ -599,27 +626,20 @@
     }
 
     [self suspendBackgroundedApp:bundleID];
+    [self terminateProcessForBundleID:bundleID reasonTag:@"User requested clean close"];
+}
 
-    // Safe POSIX termination via FBProcess.pid (NEVER call FBSystemService terminateApplication:forReason:0!)
-    Class pmCls = NSClassFromString(@"FBProcessManager");
-    if (pmCls && [pmCls respondsToSelector:@selector(sharedInstance)]) {
-        NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
-        for (FBProcess *p in procs) {
-            int pid = p.pid;
-            if (p.isRunning && pid > 1) {
-                CALogInfo(@"SCENE", @"User requested clean close for %@ -> sending SIGTERM to pid=%d", bundleID, pid);
-                kill(pid, SIGTERM);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    NSArray<FBProcess *> *still = [[pmCls sharedInstance] processesForBundleIdentifier:bundleID];
-                    for (FBProcess *sp in still) {
-                        if (sp.isRunning && sp.pid == pid) {
-                            kill(pid, SIGKILL);
-                        }
-                    }
-                });
-            }
-        }
+- (void)closeAppOnCarPlayDetach:(NSString *)bundleID {
+    if (!bundleID.length) return;
+    if ([self isBundleIDFrontmostOnUnlockedPhone:bundleID]) {
+        CALogInfo(@"SCENE", @"[CARPLAY-EXIT] Keeping %@ alive because it is actively open on the unlocked iPhone.", bundleID);
+        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|0" toBundleID:bundleID];
+        return;
     }
+    [self.keepAliveBundleIDs removeObject:bundleID];
+    [self suspendBackgroundedApp:bundleID];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:bundleID];
+    [self terminateProcessForBundleID:bundleID reasonTag:@"[CARPLAY-EXIT] Stopping background nav app on CarPlay disconnect"];
 }
 
 - (void)pollCanonicalOpenForBundleID:(NSString *)bundleID
@@ -891,6 +911,7 @@
         if (!bid.length) continue;
         if (keepBundleIDs && [keepBundleIDs containsObject:bid]) continue;
         if ([self.keepAliveBundleIDs containsObject:bid]) continue;
+        if ([self wasAppRecentlyClosedByUser:bid]) continue;
         if ([self isBundleIDFrontmostOnUnlockedPhone:bid]) continue;
 
         BOOL activelyHosted = NO;

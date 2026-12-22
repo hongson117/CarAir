@@ -26,6 +26,7 @@
 - (void)clearUserClosedFlagForBundleID:(NSString *)bundleID;
 - (void)suspendBackgroundedApp:(NSString *)bundleID;
 - (void)closeAppCompletely:(NSString *)bundleID;
+- (void)closeAppOnCarPlayDetach:(NSString *)bundleID;
 - (FBScene *)existingPhoneSceneForBundleID:(NSString *)bundleID;
 - (void)acquirePhoneSceneForBundleID:(NSString *)bundleID
                           completion:(void (^)(FBScene *scene, NSError *error))completion;

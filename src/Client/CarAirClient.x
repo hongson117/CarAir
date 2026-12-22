@@ -65,21 +65,78 @@ static void CAEnsureNavTrackingTables(void) {
     });
 }
 
-static void CAApplyNavRenderThrottleState(void) {
-    if (!gIsNavigationApp || !gTrackedNavDisplayLinks) return;
-    for (CADisplayLink *dl in gTrackedNavDisplayLinks) {
-        if (!dl) continue;
-        if (gClientHeadlessGPSOnly) {
-            dl.paused = YES;
-        } else {
-            dl.paused = NO;
-            if (@available(iOS 15.0, *)) {
-                dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, 24.0f, 24.0f);
-            } else {
-                dl.preferredFramesPerSecond = 24;
+static BOOL CAIsCarPlaySessionActiveNow(void) {
+    static int sCPActiveTok = -1;
+    if (sCPActiveTok == -1) {
+        notify_register_check("com.carair.carplay.active", &sCPActiveTok);
+    }
+    uint64_t val = 0;
+    if (sCPActiveTok != -1) {
+        notify_get_state(sCPActiveTok, &val);
+    }
+    return (val == 1);
+}
+
+static void CASetMapGPUViewsPausedInView(UIView *v, BOOL paused, NSInteger *countOut) {
+    if (!v) return;
+    static Class sMTKCls = Nil;
+    static Class sGLKCls = Nil;
+    static Class sEAGLLayerCls = Nil;
+    static Class sMetalLayerCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sMTKCls = NSClassFromString(@"MTKView");
+        sGLKCls = NSClassFromString(@"GLKView");
+        sEAGLLayerCls = NSClassFromString(@"CAEAGLLayer");
+        sMetalLayerCls = NSClassFromString(@"CAMetalLayer");
+    });
+
+    BOOL isMapRenderView = (sMTKCls && [v isKindOfClass:sMTKCls]) ||
+                           (sGLKCls && [v isKindOfClass:sGLKCls]) ||
+                           (sEAGLLayerCls && [v.layer isKindOfClass:sEAGLLayerCls]) ||
+                           (sMetalLayerCls && [v.layer isKindOfClass:sMetalLayerCls]);
+    if (isMapRenderView) {
+        if ([v respondsToSelector:@selector(setPaused:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(v, @selector(setPaused:), paused);
+        }
+        v.layer.speed = paused ? 0.0f : 1.0f;
+        if (countOut) (*countOut)++;
+    }
+    for (UIView *sub in v.subviews) {
+        CASetMapGPUViewsPausedInView(sub, paused, countOut);
+    }
+}
+
+static NSInteger CASetAllMapGPUViewsPaused(BOOL paused) {
+    NSInteger count = 0;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                CASetMapGPUViewsPausedInView(w, paused, &count);
             }
         }
     }
+    return count;
+}
+
+static NSInteger CAApplyNavRenderThrottleState(void) {
+    if (!gIsNavigationApp) return 0;
+    if (gTrackedNavDisplayLinks) {
+        for (CADisplayLink *dl in gTrackedNavDisplayLinks) {
+            if (!dl) continue;
+            if (gClientHeadlessGPSOnly) {
+                dl.paused = YES;
+            } else {
+                dl.paused = NO;
+                if (@available(iOS 15.0, *)) {
+                    dl.preferredFrameRateRange = CAFrameRateRangeMake(15.0f, 24.0f, 24.0f);
+                } else {
+                    dl.preferredFramesPerSecond = 24;
+                }
+            }
+        }
+    }
+    return CASetAllMapGPUViewsPaused(gClientHeadlessGPSOnly);
 }
 
 static void CAReportUniversalNavigationLocations(NSArray<CLLocation *> *locs) {
@@ -594,25 +651,42 @@ static void CAStartClientMediaTelemetryTimerIfNeeded(NSString *bundleID) {
 }
 
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
+    if ([pkt isEqualToString:@"CARPLAY_EXIT"]) {
+        if (!gIsNavigationApp) return;
+        gClientHeadlessGPSOnly = NO;
+        CAEnsureNavTrackingTables();
+        CAApplyNavRenderThrottleState();
+        if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+            for (CLLocationManager *lm in gTrackedNavLocManagers) {
+                if (lm) {
+                    lm.pausesLocationUpdatesAutomatically = YES;
+                    [lm stopUpdatingLocation];
+                }
+            }
+            CALogInfo(@"WAZE", @"[CARPLAY-EXIT] Stopped background CLLocationManager updates (%lu managers) inside %@ to save battery.",
+                      (unsigned long)gTrackedNavLocManagers.count, bundleID);
+        }
+        return;
+    }
     if ([pkt hasPrefix:@"HEADLESS_GPS|"]) {
         if (!gIsNavigationApp) return;
         BOOL wantHeadless = [[pkt substringFromIndex:13] boolValue];
         if (gClientHeadlessGPSOnly != wantHeadless) {
             gClientHeadlessGPSOnly = wantHeadless;
             CAEnsureNavTrackingTables();
-            CAApplyNavRenderThrottleState();
-            if (wantHeadless) {
+            NSInteger gpuViews = CAApplyNavRenderThrottleState();
+            if (wantHeadless && CAIsCarPlaySessionActiveNow()) {
                 for (CLLocationManager *lm in gTrackedNavLocManagers) {
                     if (lm) {
                         lm.pausesLocationUpdatesAutomatically = NO;
                         @try { lm.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
-                        [lm startUpdatingLocation];
                     }
                 }
             }
-            CALogInfo(@"WAZE", @"Navigation client %@ switched HEADLESS_GPS=%d (0%% GPU render pause=%d, trackedDLs=%lu, trackedLMs=%lu)",
+            CALogInfo(@"WAZE", @"Navigation client %@ switched HEADLESS_GPS=%d (0-FPS map GPU freeze=%d, DLs=%lu, gpuViews=%ld, LMs=%lu)",
                       bundleID, wantHeadless, wantHeadless,
                       (unsigned long)gTrackedNavDisplayLinks.count,
+                      (long)gpuViews,
                       (unsigned long)gTrackedNavLocManagers.count);
         }
         return;
@@ -1484,8 +1558,10 @@ static void CAHookDelegateLocationClassIfNeeded(id delegate) {
         if (self.delegate) {
             CAHookDelegateLocationClassIfNeeded(self.delegate);
         }
-        self.pausesLocationUpdatesAutomatically = NO;
-        @try { self.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+        if (CAIsCarPlaySessionActiveNow()) {
+            self.pausesLocationUpdatesAutomatically = NO;
+            @try { self.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+        }
     }
     %orig;
 }
@@ -1888,13 +1964,45 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.4.2 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.3 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
         CAStartClientKeyboardBridge(bundleID);
         CAStartClientMediaTelemetryTimerIfNeeded(bundleID);
+
+        if (gIsNavigationApp) {
+            static int sNavCPTok = 0;
+            notify_register_dispatch("com.carair.carplay.active", &sNavCPTok, dispatch_get_main_queue(), ^(int tok) {
+                uint64_t active = 0;
+                notify_get_state(tok, &active);
+                if (active == 0) {
+                    if (gClientHeadlessGPSOnly) {
+                        gClientHeadlessGPSOnly = NO;
+                        CAApplyNavRenderThrottleState();
+                    }
+                    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive && gTrackedNavLocManagers) {
+                        for (CLLocationManager *lm in gTrackedNavLocManagers) {
+                            if (lm) {
+                                lm.pausesLocationUpdatesAutomatically = YES;
+                                [lm stopUpdatingLocation];
+                            }
+                        }
+                        CALogInfo(@"WAZE", @"[CARPLAY-EXIT] CarPlay disconnected — released background GPS inside %@.", bundleID);
+                    }
+                }
+            });
+            [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                              object:nil
+                                                               queue:[NSOperationQueue mainQueue]
+                                                          usingBlock:^(__unused NSNotification *note) {
+                if (gClientHeadlessGPSOnly && !CAIsCarPlaySessionActiveNow()) {
+                    gClientHeadlessGPSOnly = NO;
+                    CAApplyNavRenderThrottleState();
+                }
+            }];
+        }
 
         if (!gIsNavigationApp) {
             [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
