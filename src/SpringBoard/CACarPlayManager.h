@@ -64,6 +64,7 @@
                                          wireless:(BOOL)wireless
                                          screenID:(NSString *)screenID;
 - (void)noteClientMediaWasPlayingBeforeBorrow:(NSString *)bundleID;
+- (void)noteClientMediaPlaybackTelemetryActive:(NSString *)bundleID isPlaying:(BOOL)isPlaying;
 - (void)handleCarPlayDetach;
 
 // Cross-process On-Car Touch Keyboard handlers invoked from bridged client apps

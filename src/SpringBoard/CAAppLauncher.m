@@ -36,6 +36,7 @@
 @property (nonatomic, strong) NSMutableSet<id> *activeTransactions;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *pendingAcquisitions;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *userClosedTimestamps;
+@property (nonatomic, strong) NSMutableSet<NSString *> *telemetryBootstrapInFlight;
 @end
 
 @implementation CAAppLauncher
@@ -59,6 +60,7 @@
         _activeTransactions = [NSMutableSet set];
         _pendingAcquisitions = [NSMutableDictionary dictionary];
         _userClosedTimestamps = [NSMutableDictionary dictionary];
+        _telemetryBootstrapInFlight = [NSMutableSet set];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(invalidateBridgedCache)
                                                      name:kCAPrefsChangedNotification
@@ -637,6 +639,7 @@
         return;
     }
     [self.keepAliveBundleIDs removeObject:bundleID];
+    [self.telemetryBootstrapInFlight removeObject:bundleID];
     [self suspendBackgroundedApp:bundleID];
     [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:bundleID];
     [self terminateProcessForBundleID:bundleID reasonTag:@"[CARPLAY-EXIT] Stopping background nav app on CarPlay disconnect"];
@@ -893,6 +896,71 @@
             }
         }
     }
+}
+
+- (void)bootstrapTelemetryOnlyNavAppForBubble:(NSString *)bundleID {
+    if (!bundleID.length || ![self isAppInstalled:bundleID] || [self wasAppRecentlyClosedByUser:bundleID]) return;
+
+    if ([self isProcessRunningForBundleID:bundleID]) {
+        FBScene *existing = [self existingPhoneSceneForBundleID:bundleID];
+        CAHostedSceneRecord *curRec = existing ? self.hostedRecords[existing.identifier] : nil;
+        if (!curRec || curRec.isBackgroundKeepAliveOnly) {
+            [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+        }
+        return;
+    }
+
+    if ([self.telemetryBootstrapInFlight containsObject:bundleID]) return;
+    [self.telemetryBootstrapInFlight addObject:bundleID];
+
+    CALogInfo(@"WAZE", @"[BUBBLE-GPS] Cold-bootstrapping %@ off-CarPlay (180x180) so 1-Screen Bubble streams live km/h + speed limits...",
+              bundleID);
+
+    [self acquirePhoneSceneForBundleID:bundleID completion:^(FBScene *scene, NSError *error) {
+        if (!scene || error || [self wasAppRecentlyClosedByUser:bundleID]) {
+            [self.telemetryBootstrapInFlight removeObject:bundleID];
+            return;
+        }
+        CAHostedSceneRecord *curRec = self.hostedRecords[scene.identifier];
+        if (curRec && !curRec.isBackgroundKeepAliveOnly) {
+            // User already opened this map visibly in a pane while it was starting
+            [self.telemetryBootstrapInFlight removeObject:bundleID];
+            return;
+        }
+
+        CAHostedSceneRecord *rec = [self ensureRecordForScene:scene];
+        rec.bundleID = bundleID;
+        rec.isBackgroundKeepAliveOnly = YES;
+        rec.targetDisplayConfig = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
+        rec.targetFrame = CGRectMake(0, 0, 180, 180);
+        rec.targetOrientation = UIInterfaceOrientationPortrait;
+        @try {
+            [scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *s) {
+                [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
+            }];
+        } @catch (__unused NSException *e) {}
+
+        // Give Waze/G.Maps ~8.5s to finish cold init, chain SpeedometerVC/LocMgr hooks & acquire GPS lock,
+        // then immediately freeze GPU map rendering to 0 FPS (HEADLESS_GPS|1) while keeping telemetry streaming!
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            CAHostedSceneRecord *r = self.hostedRecords[scene.identifier];
+            if (r && r.isBackgroundKeepAliveOnly) {
+                [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+                CALogInfo(@"WAZE", @"[BUBBLE-GPS] Activated 0-FPS GPU map freeze (HEADLESS_GPS=1) on %@ after bootstrap.", bundleID);
+            }
+        });
+
+        // At +14.0s, release foreground scene assertion so the map settles into true 0%-GPU iOS backgrounding=1
+        // with allowsBackgroundLocationUpdates=YES streaming live km/h + speed limits + turn guidance!
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(14.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self.telemetryBootstrapInFlight removeObject:bundleID];
+            CAHostedSceneRecord *r = self.hostedRecords[scene.identifier];
+            if (r && r.isBackgroundKeepAliveOnly && ![self.keepAliveBundleIDs containsObject:bundleID]) {
+                [self suspendBackgroundedApp:bundleID];
+                CALogInfo(@"WAZE", @"[BUBBLE-GPS] Settled %@ to 0%%-GPU backgrounding=1 with live Bubble GPS + Speedometer telemetry.", bundleID);
+            }
+        });
+    }];
 }
 
 - (void)evictIdleBackgroundBridgedAppsExcluding:(NSSet<NSString *> *)keepBundleIDs {

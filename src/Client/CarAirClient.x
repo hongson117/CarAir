@@ -49,10 +49,12 @@ static NSTimeInterval gForceTelemetryReportUntil = 0.0;
 
 // v2.4.0 Navigation 0%-GPU Headless GPS, 24 FPS Map Frame-Rate Cap & Universal GPS Speed State
 static BOOL gClientHeadlessGPSOnly = NO;
+static BOOL gClientCarPlayExiting = NO;
 static NSHashTable<CADisplayLink *> *gTrackedNavDisplayLinks = nil;
 static NSHashTable<CLLocationManager *> *gTrackedNavLocManagers = nil;
 static CLLocation *gPrevNavLocation = nil;
 static NSTimeInterval gLastUniversalNavGPSSentAt = 0.0;
+static NSTimeInterval gLastWazeGPSReportAt = 0.0;
 static NSInteger gCachedUniversalNavKmh = -1;
 static NSTimeInterval gLastSpeedometerUpdateAt = 0.0;
 static void CASendUDPToSpringBoard(NSString *msg);
@@ -139,28 +141,50 @@ static NSInteger CAApplyNavRenderThrottleState(void) {
     return CASetAllMapGPUViewsPaused(gClientHeadlessGPSOnly);
 }
 
-static void CAReportUniversalNavigationLocations(NSArray<CLLocation *> *locs) {
-    if (!gIsNavigationApp || ![locs isKindOfClass:[NSArray class]] || !locs.count) return;
+static NSInteger CAComputeSpeedKmhFromLocations(NSArray<CLLocation *> *locs) {
+    if (![locs isKindOfClass:[NSArray class]] || !locs.count) return -1;
     CLLocation *loc = locs.lastObject;
-    if (![loc isKindOfClass:[CLLocation class]]) return;
+    if (![loc isKindOfClass:[CLLocation class]]) return -1;
+
+    static CLLocation *sLastComputedLoc = nil;
+    static NSInteger sLastComputedKmh = -1;
+    if (sLastComputedLoc && (loc == sLastComputedLoc ||
+                             fabs([loc.timestamp timeIntervalSinceDate:sLastComputedLoc.timestamp]) < 0.05)) {
+        return sLastComputedKmh;
+    }
 
     double mps = loc.speed;
-    if (mps < 0.0 && gPrevNavLocation && loc.horizontalAccuracy > 0.0 && loc.horizontalAccuracy <= 45.0) {
+    BOOL hasValidSpeed = (mps >= 0.0);
+    if (!hasValidSpeed && gPrevNavLocation && loc.horizontalAccuracy > 0.0 && loc.horizontalAccuracy <= 45.0) {
         NSTimeInterval dt = [loc.timestamp timeIntervalSinceDate:gPrevNavLocation.timestamp];
         if (dt >= 0.35 && dt <= 10.0) {
             double dist = [loc distanceFromLocation:gPrevNavLocation];
             double calc = dist / dt;
-            mps = (calc >= 0.70 && calc <= 75.0) ? calc : 0.0;
+            if (calc <= 75.0) {
+                mps = (calc >= 0.70) ? calc : 0.0;
+                hasValidSpeed = YES;
+            }
         }
     }
     gPrevNavLocation = loc;
+    if (!hasValidSpeed) return -1;
 
     NSInteger kmh = (mps >= 0.45) ? (NSInteger)llround(mps * 3.6) : 0;
+    sLastComputedLoc = loc;
+    sLastComputedKmh = kmh;
+    return kmh;
+}
+
+static void CAReportUniversalNavigationLocations(NSArray<CLLocation *> *locs) {
+    if (!gIsNavigationApp) return;
+    NSInteger kmh = CAComputeSpeedKmhFromLocations(locs);
+    if (kmh < 0) return;
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     if (gIsWazeApp && (now - gLastSpeedometerUpdateAt) < 1.5) {
-        return; // Yield when Waze SpeedometerVC is actively pushing speed + road speed limit!
+        return; // Yield ONLY when real SpeedometerVC is actively pushing speed + road speed limit!
     }
-    if (kmh != gCachedUniversalNavKmh || (now - gLastUniversalNavGPSSentAt) >= 1.2) {
+    if (kmh != gCachedUniversalNavKmh || (now - gLastUniversalNavGPSSentAt) >= 1.0) {
         gCachedUniversalNavKmh = kmh;
         gLastUniversalNavGPSSentAt = now;
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"nav";
@@ -449,16 +473,27 @@ static void CAResumeClientMediaIfArmed(NSString *bundleID, NSString *triggerTag)
     CAFlushAnyFailedVideoDisplayLayers();
 
     BOOL invokedRemoteCmd = NO;
-    MPRemoteCommand *playCmd = [MPRemoteCommandCenter sharedCommandCenter].playCommand;
-    if (playCmd && playCmd.isEnabled) {
-        Class evtCls = NSClassFromString(@"MPRemoteCommandEvent");
-        SEL evtSel = NSSelectorFromString(@"eventWithCommand:mediaRemoteType:options:");
-        SEL invSel = NSSelectorFromString(@"invokeCommandWithEvent:completion:");
-        if (evtCls && [evtCls respondsToSelector:evtSel] && [playCmd respondsToSelector:invSel]) {
+    MPRemoteCommandCenter *rcc = [MPRemoteCommandCenter sharedCommandCenter];
+    MPRemoteCommand *playCmd = rcc.playCommand;
+    Class evtCls = NSClassFromString(@"MPRemoteCommandEvent");
+    SEL evtSel = NSSelectorFromString(@"eventWithCommand:mediaRemoteType:options:");
+    SEL invSel = NSSelectorFromString(@"invokeCommandWithEvent:completion:");
+    if (playCmd && playCmd.isEnabled && evtCls && [evtCls respondsToSelector:evtSel] && [playCmd respondsToSelector:invSel]) {
+        @try {
+            id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, playCmd, 0 /* kMRPlay */, @{});
+            if (evt) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(playCmd, invSel, evt, ^(__unused id statuses) {});
+                invokedRemoteCmd = YES;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    if (!invokedRemoteCmd && !CAClientIsMediaPlayingNow()) {
+        MPRemoteCommand *togCmd = rcc.togglePlayPauseCommand;
+        if (togCmd && togCmd.isEnabled && evtCls && [evtCls respondsToSelector:evtSel] && [togCmd respondsToSelector:invSel]) {
             @try {
-                id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, playCmd, 0 /* kMRPlay */, @{});
+                id evt = ((id (*)(id, SEL, id, unsigned int, id))objc_msgSend)(evtCls, evtSel, togCmd, 2 /* kMRTogglePlayPause */, @{});
                 if (evt) {
-                    ((void (*)(id, SEL, id, id))objc_msgSend)(playCmd, invSel, evt, ^(__unused id statuses) {});
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(togCmd, invSel, evt, ^(__unused id statuses) {});
                     invokedRemoteCmd = YES;
                 }
             } @catch (__unused NSException *e) {}
@@ -653,6 +688,7 @@ static void CAStartClientMediaTelemetryTimerIfNeeded(NSString *bundleID) {
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
     if ([pkt isEqualToString:@"CARPLAY_EXIT"]) {
         if (!gIsNavigationApp) return;
+        gClientCarPlayExiting = YES;
         gClientHeadlessGPSOnly = NO;
         CAEnsureNavTrackingTables();
         CAApplyNavRenderThrottleState();
@@ -660,6 +696,7 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
             for (CLLocationManager *lm in gTrackedNavLocManagers) {
                 if (lm) {
                     lm.pausesLocationUpdatesAutomatically = YES;
+                    @try { lm.allowsBackgroundLocationUpdates = NO; } @catch (__unused NSException *e) {}
                     [lm stopUpdatingLocation];
                 }
             }
@@ -671,18 +708,21 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
     if ([pkt hasPrefix:@"HEADLESS_GPS|"]) {
         if (!gIsNavigationApp) return;
         BOOL wantHeadless = [[pkt substringFromIndex:13] boolValue];
-        if (gClientHeadlessGPSOnly != wantHeadless) {
-            gClientHeadlessGPSOnly = wantHeadless;
-            CAEnsureNavTrackingTables();
-            NSInteger gpuViews = CAApplyNavRenderThrottleState();
-            if (wantHeadless && CAIsCarPlaySessionActiveNow()) {
-                for (CLLocationManager *lm in gTrackedNavLocManagers) {
-                    if (lm) {
-                        lm.pausesLocationUpdatesAutomatically = NO;
-                        @try { lm.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
-                    }
+        if (wantHeadless) gClientCarPlayExiting = NO;
+        BOOL stateChanged = (gClientHeadlessGPSOnly != wantHeadless);
+        gClientHeadlessGPSOnly = wantHeadless;
+        CAEnsureNavTrackingTables();
+        NSInteger gpuViews = CAApplyNavRenderThrottleState();
+        if (wantHeadless && CAIsCarPlaySessionActiveNow()) {
+            for (CLLocationManager *lm in gTrackedNavLocManagers) {
+                if (lm) {
+                    lm.pausesLocationUpdatesAutomatically = NO;
+                    @try { lm.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+                    [lm startUpdatingLocation];
                 }
             }
+        }
+        if (stateChanged) {
             CALogInfo(@"WAZE", @"Navigation client %@ switched HEADLESS_GPS=%d (0-FPS map GPU freeze=%d, DLs=%lu, gpuViews=%ld, LMs=%lu)",
                       bundleID, wantHeadless, wantHeadless,
                       (unsigned long)gTrackedNavDisplayLinks.count,
@@ -696,7 +736,7 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         BOOL playingNow = CAClientIsMediaPlayingNow() || gClientMediaActivelyPlaying;
         BOOL pausedMomentsAgoByCar = (!playingNow &&
-                                      (now - gLastExternalPauseTransitionAt) <= 4.0 &&
+                                      (now - gLastExternalPauseTransitionAt) <= 6.0 &&
                                       (now - gLastUserTouchInClientAt) > 1.25);
         if (playingNow || pausedMomentsAgoByCar) {
             gArmedCarCameraMediaResume = YES;
@@ -707,18 +747,21 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
         }
         return;
     }
-    if ([pkt isEqualToString:@"MEDIA_CAR_RETURN"]) {
+    if ([pkt isEqualToString:@"MEDIA_CAR_RETURN"] || [pkt isEqualToString:@"MEDIA_CAR_RETURN|FORCE"]) {
         if (gIsNavigationApp) return;
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-        // Catch case where camera opened & closed quickly or external pause arrived slightly after MEDIA_CAR_BORROW
-        if (!gArmedCarCameraMediaResume &&
-            !CAClientIsMediaPlayingNow() &&
-            (now - gLastExternalPauseTransitionAt) <= 65.0 &&
-            gLastExternalPauseTransitionAt > gLastUserTouchInClientAt) {
+        BOOL forcedBySB = [pkt isEqualToString:@"MEDIA_CAR_RETURN|FORCE"];
+        if (forcedBySB && !CAClientIsMediaPlayingNow()) {
+            gArmedCarCameraMediaResume = YES;
+            gArmedCarCameraAt = now;
+        } else if (!gArmedCarCameraMediaResume &&
+                   !CAClientIsMediaPlayingNow() &&
+                   (now - gLastExternalPauseTransitionAt) <= 65.0 &&
+                   gLastExternalPauseTransitionAt > gLastUserTouchInClientAt) {
             gArmedCarCameraMediaResume = YES;
             gArmedCarCameraAt = now;
         }
-        CAResumeClientMediaIfArmed(bundleID, @"MEDIA_CAR_RETURN");
+        CAResumeClientMediaIfArmed(bundleID, forcedBySB ? @"MEDIA_CAR_RETURN|FORCE" : @"MEDIA_CAR_RETURN");
         return;
     }
 
@@ -908,6 +951,19 @@ static void CAStartClientKeyboardBridge(NSString *bundleID) {
         CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_REG|%@|%u", bundleID, gClientKBPort]);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        void (^reRegisterKBPort)(void) = ^{
+            if (gClientKBPort > 1024) {
+                CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_REG|%@|%u", bundleID, gClientKBPort]);
+            }
+        };
+        [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reRegisterKBPort(); }];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reRegisterKBPort(); }];
+        static int sKBRegCPTok = 0;
+        notify_register_dispatch("com.carair.carplay.active", &sKBRegCPTok, dispatch_get_main_queue(), ^(int tok) {
+            uint64_t active = 0;
+            notify_get_state(tok, &active);
+            if (active == 1) reRegisterKBPort();
+        });
         void (^reportFocus)(void) = ^{
             dispatch_async(dispatch_get_main_queue(), ^{
                 UIResponder *r = CACurrentKeyInputFirstResponder();
@@ -979,17 +1035,14 @@ static CALocationUpdateIMP gOrigWazeLocMgrIMP = NULL;
 static CALocationUpdateIMP gOrigLocCtrlIMP = NULL;
 
 static void CAHandleWazeLocations(NSArray<CLLocation *> *locs) {
-    CAReportUniversalNavigationLocations(locs);
-    if (![locs isKindOfClass:[NSArray class]] || !locs.count) return;
-    CLLocation *loc = locs.lastObject;
-    if (![loc isKindOfClass:[CLLocation class]]) return;
+    NSInteger kmh = CAComputeSpeedKmhFromLocations(locs);
+    if (kmh < 0) return;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    // Only send raw GPS speed if SpeedometerVC hasn't pushed within 1.4s
-    if ((now - gLastSpeedometerUpdateAt) < 1.4) return;
-    NSInteger kmh = (loc.speed >= 0.0) ? (NSInteger)lround(loc.speed * 3.6) : 0;
-    if (kmh != gCachedWazeSpeed || (now - gLastSpeedometerUpdateAt) >= 2.5) {
+    // Yield ONLY when real SpeedometerVC pushed within 1.5s; never pollute gLastSpeedometerUpdateAt here!
+    if ((now - gLastSpeedometerUpdateAt) < 1.5) return;
+    if (kmh != gCachedWazeSpeed || (now - gLastWazeGPSReportAt) >= 1.0) {
         gCachedWazeSpeed = kmh;
-        gLastSpeedometerUpdateAt = now;
+        gLastWazeGPSReportAt = now;
         CASendUDPToSpringBoard([NSString stringWithFormat:@"WAZE|spd=%ld|src=waze_gps", (long)kmh]);
     }
 }
@@ -1558,10 +1611,37 @@ static void CAHookDelegateLocationClassIfNeeded(id delegate) {
         if (self.delegate) {
             CAHookDelegateLocationClassIfNeeded(self.delegate);
         }
-        if (CAIsCarPlaySessionActiveNow()) {
+        if (CAIsCarPlaySessionActiveNow() && !gClientCarPlayExiting) {
             self.pausesLocationUpdatesAutomatically = NO;
             @try { self.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
         }
+    }
+    %orig;
+}
+
+- (void)setAllowsBackgroundLocationUpdates:(BOOL)allows {
+    if (gIsNavigationApp && [CAPrefs shared].enabled && !allows &&
+        CAIsCarPlaySessionActiveNow() && !gClientCarPlayExiting) {
+        %orig(YES);
+        return;
+    }
+    %orig(allows);
+}
+
+- (void)setPausesLocationUpdatesAutomatically:(BOOL)pauses {
+    if (gIsNavigationApp && [CAPrefs shared].enabled && pauses &&
+        CAIsCarPlaySessionActiveNow() && !gClientCarPlayExiting) {
+        %orig(NO);
+        return;
+    }
+    %orig(pauses);
+}
+
+- (void)stopUpdatingLocation {
+    if (gIsNavigationApp && [CAPrefs shared].enabled && gClientHeadlessGPSOnly &&
+        CAIsCarPlaySessionActiveNow() && !gClientCarPlayExiting) {
+        // Keep GPS location stream alive while driving in 1-Screen Bubble HEADLESS_GPS=1 mode even without an active route!
+        return;
     }
     %orig;
 }
@@ -1964,7 +2044,7 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.4.3 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.4 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
@@ -1978,6 +2058,7 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
                 uint64_t active = 0;
                 notify_get_state(tok, &active);
                 if (active == 0) {
+                    gClientCarPlayExiting = YES;
                     if (gClientHeadlessGPSOnly) {
                         gClientHeadlessGPSOnly = NO;
                         CAApplyNavRenderThrottleState();
@@ -1986,10 +2067,21 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
                         for (CLLocationManager *lm in gTrackedNavLocManagers) {
                             if (lm) {
                                 lm.pausesLocationUpdatesAutomatically = YES;
+                                @try { lm.allowsBackgroundLocationUpdates = NO; } @catch (__unused NSException *e) {}
                                 [lm stopUpdatingLocation];
                             }
                         }
                         CALogInfo(@"WAZE", @"[CARPLAY-EXIT] CarPlay disconnected — released background GPS inside %@.", bundleID);
+                    }
+                } else {
+                    gClientCarPlayExiting = NO;
+                    if (gTrackedNavLocManagers) {
+                        for (CLLocationManager *lm in gTrackedNavLocManagers) {
+                            if (lm) {
+                                lm.pausesLocationUpdatesAutomatically = NO;
+                                @try { lm.allowsBackgroundLocationUpdates = YES; } @catch (__unused NSException *e) {}
+                            }
+                        }
                     }
                 }
             });

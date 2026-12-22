@@ -46,6 +46,7 @@
 
 // 0%-GPU Headless Background GPS Provider for 1-Screen Floating Speed Bubble + Idle RAM Eviction for 2-Screen Smoothness
 - (void)setHeadlessBubbleGPSActive:(BOOL)active forMapBundleID:(NSString *)bundleID;
+- (void)bootstrapTelemetryOnlyNavAppForBubble:(NSString *)bundleID;
 - (void)evictIdleBackgroundBridgedAppsExcluding:(NSSet<NSString *> *)keepBundleIDs;
 
 @end

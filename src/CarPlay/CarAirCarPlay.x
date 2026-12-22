@@ -310,12 +310,26 @@ static NSString *CABuildDashboardMetricsPayload(DBDashboard *dash) {
                         : CGRectOffset(inWin, hv.window.frame.origin.x, hv.window.frame.origin.y);
                 }
                 if (hf.size.width >= 160.0 && hf.size.height >= 150.0 && !CGRectEqualToRect(hf, screenBounds)) {
-                    if (hasSBFrame && sbFrame.size.height > hf.size.height && sbFrame.size.height <= visibleFullBounds.size.height) {
-                        hf.origin.y = sbFrame.origin.y;
-                        hf.size.height = sbFrame.size.height;
+                    // Reject/clip transient CarPlay Home zoom frames (e.g. 1325x1288 during open animation on VF8)
+                    if (hf.origin.x < visibleFullBounds.origin.x - 4.0 ||
+                        hf.origin.y < visibleFullBounds.origin.y - 4.0 ||
+                        CGRectGetMaxX(hf) > CGRectGetMaxX(visibleFullBounds) + 4.0 ||
+                        CGRectGetMaxY(hf) > CGRectGetMaxY(visibleFullBounds) + 4.0) {
+                        CGRect clippedHF = CGRectIntersection(hf, visibleFullBounds);
+                        if (!CGRectIsNull(clippedHF) && clippedHF.size.width >= 160.0 && clippedHF.size.height >= 150.0) {
+                            hf = clippedHF;
+                        } else {
+                            hf = CGRectZero;
+                        }
                     }
-                    contentFrame = hf;
-                    gotContentFrame = YES;
+                    if (hf.size.width >= 160.0 && hf.size.height >= 150.0) {
+                        if (hasSBFrame && sbFrame.size.height > hf.size.height && sbFrame.size.height <= visibleFullBounds.size.height) {
+                            hf.origin.y = sbFrame.origin.y;
+                            hf.size.height = sbFrame.size.height;
+                        }
+                        contentFrame = hf;
+                        gotContentFrame = YES;
+                    }
                 }
             }
         }
@@ -941,7 +955,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1541,13 +1555,13 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.3 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.4 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.3|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

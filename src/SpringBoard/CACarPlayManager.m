@@ -93,6 +93,14 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign) BOOL shouldAutoResumeMediaOnScreenReturn;
 @property (nonatomic, strong) NSMutableSet<NSString *> *mediaBundlesToResumeOnReturn;
 @property (nonatomic, strong) NSMutableSet<NSString *> *navAppsUsedInCarPlaySession;
+@property (nonatomic, assign) BOOL nowPlayingIsCurrentlyPlaying;
+@property (nonatomic, assign) NSTimeInterval lastConfirmedMediaPlayingAt;
+@property (nonatomic, assign) NSTimeInterval lastMediaTransitionedToPausedAt;
+@property (nonatomic, assign) int lastConfirmedMediaPlayingPID;
+@property (nonatomic, copy) NSString *lastConfirmedMediaPlayingBid;
+@property (nonatomic, assign) NSTimeInterval lastCameraResumeAttemptAt;
+@property (nonatomic, copy) NSArray<NSString *> *lastCameraResumeTargets;
+@property (nonatomic, assign) NSUInteger telemetryBootstrapGen;
 @property (nonatomic, assign) NSTimeInterval savedSnapshotAt;
 @property (nonatomic, assign) BOOL savedOverlayVisible;
 @property (nonatomic, assign) CAWorkspaceMode savedMode;
@@ -149,7 +157,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.3";
+    NSString * const kExpectedVer = @"2.4.4";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -211,31 +219,86 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     CALogInfo(@"AUDIO", @"User explicitly opened com.apple.Music on CarPlay — allowing Apple Music playback for this session.");
 }
 
-- (void)suppressUnsolicitedAppleMusicIfNeeded {
-    if (!self.isConnectedToExternalCarPlay || self.userAllowedAppleMusicThisSession) return;
+- (NSString *)bundleIdentifierForRunningPID:(int)pid {
+    if (pid <= 1) return nil;
+    Class pmCls = NSClassFromString(@"FBProcessManager");
+    if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return nil;
+    id pm = [pmCls sharedInstance];
+    SEL procForPIDSel = NSSelectorFromString(@"processForPID:");
+    if ([pm respondsToSelector:procForPIDSel]) {
+        FBProcess *p = ((id (*)(id, SEL, int))objc_msgSend)(pm, procForPIDSel, pid);
+        if (p && p.bundleIdentifier.length) return p.bundleIdentifier;
+    }
+    if ([pm respondsToSelector:@selector(allProcesses)]) {
+        NSArray<FBProcess *> *all = [pm performSelector:@selector(allProcesses)];
+        for (FBProcess *p in all) {
+            if (p.pid == pid && p.bundleIdentifier.length) return p.bundleIdentifier;
+        }
+    }
+    return nil;
+}
+
+- (void)noteClientMediaPlaybackTelemetryActive:(NSString *)bundleID isPlaying:(BOOL)isPlaying {
+    if (!bundleID.length || [bundleID isEqualToString:@"com.apple.Music"]) return;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (isPlaying) {
+        self.nowPlayingIsCurrentlyPlaying = YES;
+        self.lastConfirmedMediaPlayingAt = now;
+        self.lastConfirmedMediaPlayingBid = bundleID;
+    } else if (self.nowPlayingIsCurrentlyPlaying &&
+               (!self.lastConfirmedMediaPlayingBid.length || [self.lastConfirmedMediaPlayingBid isEqualToString:bundleID])) {
+        self.nowPlayingIsCurrentlyPlaying = NO;
+        self.lastMediaTransitionedToPausedAt = now;
+    }
+}
+
+- (void)handleNowPlayingStateChanged {
     static void (*sMRGetAppPIDFn)(dispatch_queue_t, void (^)(int)) = NULL;
+    static void (*sMRGetStateFn)(dispatch_queue_t, void (^)(unsigned int)) = NULL;
     static Boolean (*sMRSendCmdFn)(unsigned int, CFDictionaryRef) = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
         sMRGetAppPIDFn = (void (*)(dispatch_queue_t, void (^)(int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPID");
+        sMRGetStateFn = (void (*)(dispatch_queue_t, void (^)(unsigned int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPlaybackState");
         sMRSendCmdFn = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
     });
-    if (!sMRGetAppPIDFn || !sMRSendCmdFn) return;
+    if (!sMRGetAppPIDFn) return;
 
     sMRGetAppPIDFn(dispatch_get_main_queue(), ^(int npPid) {
-        if (npPid <= 1 || !self.isConnectedToExternalCarPlay || self.userAllowedAppleMusicThisSession) return;
-        Class pmCls = NSClassFromString(@"FBProcessManager");
-        if (!pmCls) return;
-        NSArray<FBProcess *> *musicProcs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.Music"];
-        for (FBProcess *mp in musicProcs) {
-            if (mp.isRunning && mp.pid == npPid) {
-                sMRSendCmdFn(1 /* kMRPause */, NULL);
-                CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Suppressed unsolicited CarPlay auto-play from com.apple.Music (pid=%d).", npPid);
-                break;
-            }
+        if (npPid <= 1) return;
+        NSString *npBid = [self bundleIdentifierForRunningPID:npPid];
+
+        // 1. Strict Apple Music auto-play guard on CarPlay
+        if (self.isConnectedToExternalCarPlay && !self.userAllowedAppleMusicThisSession &&
+            [npBid isEqualToString:@"com.apple.Music"] && sMRSendCmdFn) {
+            sMRSendCmdFn(1 /* kMRPause */, NULL);
+            CALogInfo(@"AUDIO", @"[MUSIC-GUARD] Suppressed unsolicited CarPlay auto-play from com.apple.Music (pid=%d).", npPid);
+            return;
         }
+
+        // 2. Track live Playing -> Paused transitions for bridged media apps (YouTube, VidHub, Safari, etc.)
+        //    so VF8 360° camera borrows that pause audio 300-500ms BEFORE CP_UNAVAILABLE STILL auto-resume cleanly!
+        if (!sMRGetStateFn || [npBid isEqualToString:@"com.apple.Music"]) return;
+        sMRGetStateFn(dispatch_get_main_queue(), ^(unsigned int state) {
+            NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+            if (state == 1 /* kMRPlaybackStatePlaying */) {
+                self.nowPlayingIsCurrentlyPlaying = YES;
+                self.lastConfirmedMediaPlayingAt = now;
+                self.lastConfirmedMediaPlayingPID = npPid;
+                if (npBid.length) {
+                    self.lastConfirmedMediaPlayingBid = npBid;
+                }
+            } else if (self.nowPlayingIsCurrentlyPlaying) {
+                self.nowPlayingIsCurrentlyPlaying = NO;
+                self.lastMediaTransitionedToPausedAt = now;
+            }
+        });
     });
+}
+
+- (void)suppressUnsolicitedAppleMusicIfNeeded {
+    [self handleNowPlayingStateChanged];
 }
 
 - (void)handleSystemMemoryWarning {
@@ -269,11 +332,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                                      name:kCAPrefsChangedNotification
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(suppressUnsolicitedAppleMusicIfNeeded)
+                                                 selector:@selector(handleNowPlayingStateChanged)
                                                      name:@"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification"
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(suppressUnsolicitedAppleMusicIfNeeded)
+                                                 selector:@selector(handleNowPlayingStateChanged)
                                                      name:@"kMRMediaRemoteNowPlayingApplicationDidChangeNotification"
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -452,11 +515,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)syncMapBackgroundKeepAlive {
+    self.telemetryBootstrapGen++;
+    NSUInteger gen = self.telemetryBootstrapGen;
     NSString *desiredMap = (self.carWorkspace ? [self.carWorkspace preferredMapBundleID] : [CAPrefs shared].preferredMapBundleID);
-    // CRITICAL: Never cold-launch or re-foreground Waze/Google Maps behind the user's back when switching to 1-Screen!
-    // Proven on iOS 16.7.12 logs (13:46:23 -> 13:46:49): Waze/G.Maps already stream live GPS speed + limits in normal
-    // 0%-GPU iOS background (backgrounding=1) via CarAirClient's allowsBackgroundLocationUpdates=YES.
-    // Only use explicit foreground headless keep-alive if the user explicitly enabled wazeKeepAliveBackground!
+
     BOOL shouldKeep = [CAPrefs shared].enabled && [CAPrefs shared].wazeKeepAliveBackground &&
                       self.overlayVisible && (self.carWorkspace != nil);
 
@@ -468,7 +530,48 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     if (shouldKeep && desiredMap.length) {
         self.activeKeepAliveMapBid = desiredMap;
         [[CAAppLauncher shared] setHeadlessBubbleGPSActive:YES forMapBundleID:desiredMap];
+        return;
     }
+
+    // 1-Screen Floating Speed Bubble GPS Telemetry Provider (0-FPS / 0%-GPU Map Freeze):
+    // When entering 1-Screen media directly (e.g. YouTube) on a fresh drive after [CARPLAY-EXIT] closed Waze,
+    // silently bootstrap desiredMap off-CarPlay -> freeze GPU rendering (HEADLESS_GPS=1, 0 FPS) -> settle to
+    // normal backgrounding=1 so live km/h + speed limits + turn guidance stream into the 1-Screen Bubble
+    // WITHOUT ever switching to 2-Screen or leaving Waze running after CarPlay disconnects!
+    BOOL want1ScreenBubbleNav = ([CAPrefs shared].enabled &&
+                                 [self hasActiveCarPlayOrHeadUnitSession] &&
+                                 self.overlayVisible &&
+                                 self.carWorkspace != nil &&
+                                 self.carWorkspace.mode == CAWorkspaceModeSingleApp &&
+                                 [self shouldShowCarBubbleNow] &&
+                                 desiredMap.length > 0 &&
+                                 ![CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID] &&
+                                 [[CAAppLauncher shared] isAppInstalled:desiredMap] &&
+                                 ![[CAAppLauncher shared] wasAppRecentlyClosedByUser:desiredMap]);
+    if (!want1ScreenBubbleNav) return;
+
+    [self.navAppsUsedInCarPlaySession addObject:desiredMap];
+
+    if ([[CAAppLauncher shared] isProcessRunningForBundleID:desiredMap]) {
+        // Already running in background — ensure 0-FPS GPU freeze & background GPS stay active without relaunching
+        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:desiredMap];
+        return;
+    }
+
+    // Stagger 2.0s so 1-Screen YouTube/media finishes loading smoothly on A11 before silent Waze GPS bootstrap
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gen != self.telemetryBootstrapGen) return;
+        if (![CAPrefs shared].enabled || ![self hasActiveCarPlayOrHeadUnitSession] ||
+            !self.overlayVisible || !self.carWorkspace ||
+            self.carWorkspace.mode != CAWorkspaceModeSingleApp ||
+            ![self shouldShowCarBubbleNow] ||
+            [CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID] ||
+            [[CAAppLauncher shared] wasAppRecentlyClosedByUser:desiredMap]) {
+            return;
+        }
+        [self.navAppsUsedInCarPlaySession addObject:desiredMap];
+        [[CAAppLauncher shared] bootstrapTelemetryOnlyNavAppForBubble:desiredMap];
+    });
 }
 
 - (void)applyWorkspaceStateFromDeskSimulator:(CASplitWorkspaceViewController *)deskWS {
@@ -829,6 +932,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         // Off-screen USB PC Head-Unit Simulator mode (-3000, -3000): direct subview without rootViewController
         // so UIWindowScene never collapses or clamps carWorkspace.view.bounds!
         self.isConnectedToExternalCarPlay = [screenID isEqualToString:@"HEADUNIT_USB_SIM"];
+        [self syncAppleMusicGuardDarwinState];
         if (!self.offscreenHeadUnitWindow) {
             UIWindowScene *mainWS = nil;
             for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -902,20 +1006,65 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)queryMediaRemotePlayingStateForCameraBorrow {
     static void (*sMRGetStateFn)(dispatch_queue_t, void (^)(unsigned int)) = NULL;
+    static void (*sMRGetAppPIDFn)(dispatch_queue_t, void (^)(int)) = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
         sMRGetStateFn = (void (*)(dispatch_queue_t, void (^)(unsigned int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPlaybackState");
+        sMRGetAppPIDFn = (void (*)(dispatch_queue_t, void (^)(int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPID");
     });
     if (sMRGetStateFn) {
         sMRGetStateFn(dispatch_get_main_queue(), ^(unsigned int state) {
+            if (!self.carScreenTemporarilyUnavailable) return;
             // kMRPlaybackStatePlaying == 1
-            if (state == 1 && self.carScreenTemporarilyUnavailable) {
-                self.shouldAutoResumeMediaOnScreenReturn = YES;
-                CALogInfo(@"CARPLAY", @"[VF8-CAMERA] MediaRemote confirmed NowPlaying state=Playing at camera open.");
+            if (state == 1) {
+                if (sMRGetAppPIDFn) {
+                    sMRGetAppPIDFn(dispatch_get_main_queue(), ^(int npPid) {
+                        NSString *npBid = [self bundleIdentifierForRunningPID:npPid];
+                        if ([npBid isEqualToString:@"com.apple.Music"] && !self.userAllowedAppleMusicThisSession) return;
+                        self.shouldAutoResumeMediaOnScreenReturn = YES;
+                        if (npBid.length) [self.mediaBundlesToResumeOnReturn addObject:npBid];
+                        CALogInfo(@"CARPLAY", @"[VF8-CAMERA] MediaRemote confirmed NowPlaying state=Playing (%@ pid=%d) at camera open.",
+                                  npBid ?: @"media", npPid);
+                    });
+                } else {
+                    self.shouldAutoResumeMediaOnScreenReturn = YES;
+                    CALogInfo(@"CARPLAY", @"[VF8-CAMERA] MediaRemote confirmed NowPlaying state=Playing at camera open.");
+                }
             }
         });
     }
+}
+
+- (void)sendMediaRemotePlayIfNowPlayingMatchesTargets:(NSSet<NSString *> *)targets {
+    if (!targets.count || self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
+    static void (*sMRGetStateFn)(dispatch_queue_t, void (^)(unsigned int)) = NULL;
+    static void (*sMRGetAppPIDFn)(dispatch_queue_t, void (^)(int)) = NULL;
+    static Boolean (*sMRSendCmdFn)(unsigned int, CFDictionaryRef) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
+        sMRGetStateFn = (void (*)(dispatch_queue_t, void (^)(unsigned int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPlaybackState");
+        sMRGetAppPIDFn = (void (*)(dispatch_queue_t, void (^)(int)))dlsym(RTLD_DEFAULT, "MRMediaRemoteGetNowPlayingApplicationPID");
+        sMRSendCmdFn = (Boolean (*)(unsigned int, CFDictionaryRef))dlsym(RTLD_DEFAULT, "MRMediaRemoteSendCommand");
+    });
+    if (!sMRGetStateFn || !sMRGetAppPIDFn || !sMRSendCmdFn) return;
+
+    sMRGetStateFn(dispatch_get_main_queue(), ^(unsigned int state) {
+        if (state == 1 /* already Playing */ || self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
+        sMRGetAppPIDFn(dispatch_get_main_queue(), ^(int npPid) {
+            if (npPid <= 1 || self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
+            NSString *npBid = [self bundleIdentifierForRunningPID:npPid];
+            // STRICT SAFETY INVARIANT: ONLY fire MRMediaRemoteSendCommand(kMRPlay) when NowPlaying PID
+            // belongs to a currently hosted/armed target media app — NEVER com.apple.Music!
+            if (!npBid.length || [npBid isEqualToString:@"com.apple.Music"] || ![targets containsObject:npBid]) {
+                return;
+            }
+            sMRSendCmdFn(0 /* kMRPlay */, NULL);
+            CALogInfo(@"CARPLAY", @"[VF8-CAMERA] Sent PID-verified MRMediaRemoteSendCommand(kMRPlay) to %@ (pid=%d, prevState=%u).",
+                      npBid, npPid, state);
+        });
+    });
 }
 
 - (void)noteClientMediaWasPlayingBeforeBorrow:(NSString *)bundleID {
@@ -935,8 +1084,14 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.shouldAutoResumeMediaOnScreenReturn = NO;
     [self.mediaBundlesToResumeOnReturn removeAllObjects];
 
+    NSMutableOrderedSet<NSString *> *allMediaTargets = [NSMutableOrderedSet orderedSetWithArray:(visibleMedia ?: @[])];
+    if (explicitTargets.count) {
+        [allMediaTargets addObjectsFromArray:explicitTargets.allObjects];
+    }
+    [allMediaTargets removeObject:@"com.apple.Music"];
+
     CALogInfo(@"CARPLAY", @"[VF8-CAMERA] CarPlay screen returned from car camera — refreshing scene presenters & resuming media (mrPlay=%d, visibleMedia=%@)",
-              mrNeedsPlay, [visibleMedia componentsJoinedByString:@","]);
+              mrNeedsPlay, [allMediaTargets.array componentsJoinedByString:@","]);
 
     [self.carWorkspace refreshHostedPresentersAfterScreenReturn];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -945,21 +1100,28 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
     });
 
-    NSMutableOrderedSet<NSString *> *allMediaTargets = [NSMutableOrderedSet orderedSetWithArray:(visibleMedia ?: @[])];
-    if (explicitTargets.count) {
-        [allMediaTargets addObjectsFromArray:explicitTargets.allObjects];
-    }
-    if (allMediaTargets.count == 0 && !mrNeedsPlay) return;
+    if (allMediaTargets.count == 0) return;
 
-    NSArray<NSNumber *> *delays = @[@(0.28), @(1.05), @(1.90)];
+    if (mrNeedsPlay) {
+        self.lastCameraResumeAttemptAt = [[NSDate date] timeIntervalSince1970];
+        self.lastCameraResumeTargets = [allMediaTargets.array copy];
+    }
+
+    NSSet<NSString *> *targetSet = [NSSet setWithArray:allMediaTargets.array];
+    NSString *clientCmd = mrNeedsPlay ? @"MEDIA_CAR_RETURN|FORCE" : @"MEDIA_CAR_RETURN";
+
+    NSArray<NSNumber *> *delays = @[@(0.25), @(0.95), @(1.85)];
     for (NSUInteger i = 0; i < delays.count; i++) {
         NSTimeInterval d = [delays[i] doubleValue];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (self.carScreenTemporarilyUnavailable || !self.overlayVisible) return;
-            // NEVER call global MRMediaRemoteSendCommand(kMRPlay, NULL) — it triggers Apple Music when YouTube isn't NowPlaying!
-            // Always resume ONLY the hosted media app directly via in-process UDP MEDIA_CAR_RETURN!
             for (NSString *bid in allMediaTargets) {
-                [[CAIPCBridge shared] sendKeyboardCommand:@"MEDIA_CAR_RETURN" toBundleID:bid];
+                [[CAIPCBridge shared] sendKeyboardCommand:clientCmd toBundleID:bid];
+            }
+            if (mrNeedsPlay) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self sendMediaRemotePlayIfNowPlayingMatchesTargets:targetSet];
+                });
             }
         });
     }
@@ -1250,12 +1412,37 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleCarPlayScreenUnavailable {
     [self snapshotActiveSessionForWirelessResume];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     self.carScreenTemporarilyUnavailable = YES;
-    self.carScreenUnavailableSince = [[NSDate date] timeIntervalSince1970];
+    self.carScreenUnavailableSince = now;
 
     if (self.overlayVisible && self.carWorkspace) {
-        [self queryMediaRemotePlayingStateForCameraBorrow];
         NSArray<NSString *> *mediaBids = [self.carWorkspace currentlyVisibleMediaBundleIDs];
+        // Handle VinFast VF8 pausing audio 300-500ms BEFORE delivering CP_UNAVAILABLE, AND back-to-back VF8
+        // camera flicker (2nd CP_UNAVAILABLE arriving within 6s of the previous return before resume completed!)
+        BOOL recentPlay   = self.nowPlayingIsCurrentlyPlaying || ((now - self.lastConfirmedMediaPlayingAt) <= 12.0);
+        BOOL recentPause  = ((now - self.lastMediaTransitionedToPausedAt) <= 10.0);
+        BOOL recentReturn = ((now - self.lastCameraResumeAttemptAt) <= 6.0 && self.lastCameraResumeTargets.count > 0);
+        CAMediaTelemetryState *mt = [CAIPCBridge shared].latestMediaTelemetry;
+        BOOL telemetryLive = (mt && mt.isPlaying && (now - mt.updatedAt) <= 10.0 && ![mt.bundleID isEqualToString:@"com.apple.Music"]);
+
+        if ((recentPlay || recentPause || recentReturn || telemetryLive) &&
+            (mediaBids.count > 0 || self.lastCameraResumeTargets.count > 0)) {
+            self.shouldAutoResumeMediaOnScreenReturn = YES;
+            for (NSString *bid in mediaBids) {
+                if (![bid isEqualToString:@"com.apple.Music"]) [self.mediaBundlesToResumeOnReturn addObject:bid];
+            }
+            if (recentReturn) {
+                for (NSString *bid in self.lastCameraResumeTargets) {
+                    if (![bid isEqualToString:@"com.apple.Music"]) [self.mediaBundlesToResumeOnReturn addObject:bid];
+                }
+            }
+            CALogInfo(@"CARPLAY", @"[VF8-CAMERA] Armed auto-resume on camera borrow (live=%d, recentPause=%d, flickerCarry=%d, tele=%d, targets=%@).",
+                      recentPlay, recentPause, recentReturn, telemetryLive,
+                      [self.mediaBundlesToResumeOnReturn.allObjects componentsJoinedByString:@","]);
+        }
+
+        [self queryMediaRemotePlayingStateForCameraBorrow];
         for (NSString *bid in mediaBids) {
             [[CAIPCBridge shared] sendKeyboardCommand:@"MEDIA_CAR_BORROW" toBundleID:bid];
         }
@@ -1314,6 +1501,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.bootAutoOpenSuppressed = NO;
     self.carScreenTemporarilyUnavailable = NO;
     self.shouldAutoResumeMediaOnScreenReturn = NO;
+    self.nowPlayingIsCurrentlyPlaying = NO;
+    self.lastCameraResumeAttemptAt = 0;
+    self.lastCameraResumeTargets = nil;
+    self.telemetryBootstrapGen++;
     [self.mediaBundlesToResumeOnReturn removeAllObjects];
 
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {

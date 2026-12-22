@@ -441,6 +441,7 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         self.latestMediaTelemetry = st;
+        [[CACarPlayManager shared] noteClientMediaPlaybackTelemetryActive:st.bundleID isPlaying:st.isPlaying];
         [[NSNotificationCenter defaultCenter] postNotificationName:kCAMediaTelemetryDidUpdateNotification
                                                             object:self
                                                           userInfo:@{@"state": st}];
