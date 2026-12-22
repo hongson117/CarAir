@@ -54,6 +54,8 @@ static NSHashTable<CLLocationManager *> *gTrackedNavLocManagers = nil;
 static CLLocation *gPrevNavLocation = nil;
 static NSTimeInterval gLastUniversalNavGPSSentAt = 0.0;
 static NSInteger gCachedUniversalNavKmh = -1;
+static NSTimeInterval gLastSpeedometerUpdateAt = 0.0;
+static void CASendUDPToSpringBoard(NSString *msg);
 
 static void CAEnsureNavTrackingTables(void) {
     static dispatch_once_t onceToken;
@@ -869,7 +871,6 @@ static void CAStartClientKeyboardBridge(NSString *bundleID) {
 
 #pragma mark - Waze Mod v5.23.0 Safe Chained Telemetry Hooks
 
-static NSTimeInterval gLastSpeedometerUpdateAt = 0;
 static NSTimeInterval gLastNavPollSentAt = 0;
 static NSTimeInterval gLastAlertSentAt = 0;
 static NSInteger gCachedWazeSpeed = -1;
