@@ -68,7 +68,7 @@ jobs:
 
       - name: Build APT / Sileo Repository Metadata
         env:
-          CARAIR_REPO_URL: "https://carair.hongson1812.workers.dev"
+          CARAIR_REPO_URL: "https://hongson117.github.io/CarAir"
         run: |
           python3 scripts/build_sileo_repo.py dist_debs prefs/Resources repo_dist
           ls -lh repo_dist/ repo_dist/debs/

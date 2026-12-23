@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-REPO_URL = os.environ.get("CARAIR_REPO_URL", "https://carair.hongson1812.workers.dev").rstrip("/")
+REPO_URL = os.environ.get("CARAIR_REPO_URL", "https://hongson117.github.io/CarAir").rstrip("/")
 
 
 def hashes_and_size(path: str):
@@ -25,7 +25,12 @@ def hashes_and_size(path: str):
 
 
 def dpkg_fields(deb_path: str) -> dict:
-    raw = subprocess.check_output(["dpkg-deb", "-f", deb_path], text=True)
+    dpkg_bin = shutil.which("dpkg-deb")
+    if dpkg_bin:
+        cmd = [dpkg_bin, "-f", deb_path]
+    else:
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dpkg_deb_fast.py"), "-f", deb_path]
+    raw = subprocess.check_output(cmd, text=True, encoding="utf-8")
     fields = {}
     last_key = None
     for line in raw.splitlines():
@@ -51,6 +56,8 @@ def main():
     os.makedirs(os.path.join(out_dir, "debs"), exist_ok=True)
     os.makedirs(os.path.join(out_dir, "depictions"), exist_ok=True)
     os.makedirs(os.path.join(out_dir, "assets"), exist_ok=True)
+    with open(os.path.join(out_dir, ".nojekyll"), "wb") as f:
+        f.write(b"")
 
     # Copy 3D CarAir icons for Sileo / Zebra / Cydia
     for src_name, dst_name in [
@@ -235,9 +242,9 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
-                            "- **Chuẩn khung hình VinFast VF8 không tràn & Thanh Menu Phải (`v2.3.1`):** Gắn thanh menu bên phải màn hình CarPlay để chuyển 1 chạm giữa **1 Màn** và **2 Màn**. Khóa chính xác vùng `CARScreenViewArea` thực tế của xe (`437×322pt` trên VF8) và chiều ngang chuẩn `414pt`, triệt tiêu hoàn toàn hiện tượng tràn khung ở cả 2 cửa sổ lẫn lỗi phóng quá khổ khi Full màn. Khi mở 1 màn chỉ bung Full đè thanh công cụ khi người dùng bấm nút **Full** (hoặc nút phóng to trong YouTube), luôn có nút **← Trở về** cố định ở góc trái trên.\n"
-                            "- **Bong bóng thông minh tự tắt/mở & đồng bộ theo Bản đồ (`v2.2.1`):** Mặc định mở 1 cửa hiện bong bóng siêu nhẹ, mở 2 cửa Chia đôi hoặc đang xem phim Full màn tự ẩn bong bóng. Mở Google Maps bong bóng tự mang giao diện Google Maps & tắt sạch Waze; mở Waze bong bóng tự mang giao diện Waze & tắt sạch Google Maps.\n"
-                            "- **Tự động phát lại YouTube sau Camera 360 xe VinFast VF8:** Tự làm tươi `UIScenePresenter` và khôi phục phát `HAMPlayer` / `AVPlayer` ngay khi màn hình xe đóng camera 360 trả lại CarPlay."
+                            "- **Tiết kiệm pin tối đa & Mặc định tắt Bong bóng (`v2.4.5`):** Mặc định tắt hẳn Bong bóng ở cả 1 màn lẫn 2 màn hình để không tự chạy ngầm Waze gây hao pin khi ngồi trên xe; tắt sạch Waze ngay khi chuyển về 1 màn, thoát về Home CarPlay hoặc đỗ xe đứng yên 0 km/h; chặn triệt để lỗi tự nối lại sau 20 ms khi màn hình CarPlay đang ẩn.\n"
+                            "- **Tự động phát lại YouTube sau Camera 360° xe VinFast VF8 (`v2.4.4`):** Khôi phục phát lại YouTube chuẩn xác bằng `MEDIA_CAR_RETURN|FORCE` và `MRMediaRemoteSendCommand(kMRPlay)` có xác thực đúng PID (tuyệt đối không đánh thức Apple Music).\n"
+                            "- **Chuẩn khung hình VinFast VF8 & Chia đôi mượt mà (`v2.4.1–v2.4.3`):** Giữ đúng thanh công cụ CarPlay bên trái (`▢ 1 / ◫ 2`, `App`, `⛶ Full`), hỗ trợ Waze Mod & Google Maps, xem phim Full màn kèm nút `← Trở về`."
                         ),
                     },
                 ],
