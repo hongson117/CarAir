@@ -768,14 +768,23 @@
     }
 
     if (![CAPrefs shared].wazeKeepAliveBackground) {
+        BOOL bubbleOff = ([CAPrefs shared].bubbleDisplayMode == 0);
         if ([CAPrefs isNavigationBundleID:bundleID]) {
             [self closeOtherRunningNavigationAppsExcept:bundleID];
         }
         if (prevRight.length && ![prevRight isEqualToString:bundleID]) {
-            [[CAAppLauncher shared] suspendBackgroundedApp:prevRight];
+            if (bubbleOff && [CAPrefs isNavigationBundleID:prevRight]) {
+                [[CAAppLauncher shared] closeAppOnCarPlayDetach:prevRight];
+            } else {
+                [[CAAppLauncher shared] suspendBackgroundedApp:prevRight];
+            }
         }
         if (prevLeft.length && ![prevLeft isEqualToString:bundleID]) {
-            [[CAAppLauncher shared] suspendBackgroundedApp:prevLeft];
+            if (bubbleOff && [CAPrefs isNavigationBundleID:prevLeft]) {
+                [[CAAppLauncher shared] closeAppOnCarPlayDetach:prevLeft];
+            } else {
+                [[CAAppLauncher shared] suspendBackgroundedApp:prevLeft];
+            }
         }
     }
 

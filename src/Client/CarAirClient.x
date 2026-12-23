@@ -1104,7 +1104,8 @@ static id CAHookedCurrentNavUpdateData(id self, SEL _cmd) {
 
     SEL distSel = NSSelectorFromString(@"distanceToTurn");
     if ([data respondsToSelector:distSel]) {
-        NSInteger dist = ((NSInteger (*)(id, SEL))objc_msgSend)(data, distSel);
+        NSInteger rawDist = ((NSInteger (*)(id, SEL))objc_msgSend)(data, distSel);
+        NSInteger dist = (rawDist >= 0 && rawDist <= 500000) ? rawDist : -1;
         NSString *street = @"";
         SEL sbSel = NSSelectorFromString(@"streetDataBridge");
         SEL snSel = NSSelectorFromString(@"streetName");
@@ -2044,7 +2045,7 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.4.4 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.5 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

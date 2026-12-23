@@ -145,22 +145,31 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     if (canMigrate && (![dict[@"migratedMultiMapV210"] boolValue] ||
                        ![dict[@"migratedCoolLifecycleV220"] boolValue] ||
                        ![dict[@"migratedCinemaV230"] boolValue] ||
-                       ![dict[@"migratedManualFullV231"] boolValue])) {
+                       ![dict[@"migratedManualFullV231"] boolValue] ||
+                       ![dict[@"migratedBubbleOffNoDrainV245"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
+        BOOL needV245 = ![dict[@"migratedBubbleOffNoDrainV245"] boolValue];
         mut[@"migratedMultiMapV210"] = @YES;
         mut[@"migratedCleanVF8V205"] = @YES;
         mut[@"migratedCoolLifecycleV220"] = @YES;
         mut[@"migratedCinemaV230"] = @YES;
         mut[@"migratedManualFullV231"] = @YES;
+        mut[@"migratedBubbleOffNoDrainV245"] = @YES;
         mut[@"showDiagnosticHUD"] = @NO;
         mut[@"wazeKeepAliveBackground"] = @NO;
         mut[@"autoCinemaFullscreenSingleApp"] = @NO;
         mut[@"defaultCinemaZoomMode"] = @0;
+        if (needV245) {
+            // v2.4.5: Default Floating Bubble OFF for BOTH 1-Screen & 2-Screen, and disable auto-open on connect
+            // so sitting in a parked car never launches Waze/YouTube or burns GPS battery behind the scenes!
+            mut[@"bubbleDisplayMode"] = @0;
+            mut[@"wazeBubbleEnabled"] = @NO;
+            mut[@"autoOpenSplitOnConnect"] = @NO;
+        }
         if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
         if (mut[@"preferredCinemaBundleID"] == nil) mut[@"preferredCinemaBundleID"] = @"com.google.ios.youtube";
         if (mut[@"bubbleDisplayMode"] == nil) {
-            BOOL wasEnabled = (mut[@"wazeBubbleEnabled"] != nil) ? [mut[@"wazeBubbleEnabled"] boolValue] : YES;
-            mut[@"bubbleDisplayMode"] = wasEnabled ? @1 : @0;
+            mut[@"bubbleDisplayMode"] = @0;
         }
         mut[@"wazeBubbleEnabled"] = @([mut[@"bubbleDisplayMode"] integerValue] != 0);
 
@@ -239,11 +248,11 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     NSNumber *wbEn = dict[@"wazeBubbleEnabled"];
     if (bMode != nil) {
         NSInteger m = bMode.integerValue;
-        if (m < 0 || m > 2) m = 1;
+        if (m < 0 || m > 2) m = 0;
         self.bubbleDisplayMode = m;
         self.wazeBubbleEnabled = (m != 0);
     } else {
-        BOOL enVal = (wbEn != nil) ? wbEn.boolValue : YES;
+        BOOL enVal = (wbEn != nil) ? wbEn.boolValue : NO;
         self.wazeBubbleEnabled = enVal;
         self.bubbleDisplayMode = enVal ? 1 : 0;
     }

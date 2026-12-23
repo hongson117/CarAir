@@ -101,6 +101,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, assign) NSTimeInterval lastCameraResumeAttemptAt;
 @property (nonatomic, copy) NSArray<NSString *> *lastCameraResumeTargets;
 @property (nonatomic, assign) NSUInteger telemetryBootstrapGen;
+@property (nonatomic, assign) BOOL detachedDueToScreenUnavailable;
+@property (nonatomic, strong) NSTimer *parkedNavIdleTimer;
+@property (nonatomic, assign) NSTimeInterval lastNavMovingAt;
 @property (nonatomic, assign) NSTimeInterval savedSnapshotAt;
 @property (nonatomic, assign) BOOL savedOverlayVisible;
 @property (nonatomic, assign) CAWorkspaceMode savedMode;
@@ -157,7 +160,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.4";
+    NSString * const kExpectedVer = @"2.4.5";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -343,6 +346,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                                  selector:@selector(handleSystemMemoryWarning)
                                                      name:UIApplicationDidReceiveMemoryWarningNotification
                                                    object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleWazeTelemetryForIdleCheck:)
+                                                     name:kCAWazeTelemetryDidUpdateNotification
+                                                   object:nil];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self sendUDPToCarPlayApp:@"SB_QUERY_ATTACH"];
         });
@@ -490,16 +497,80 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     }
 }
 
+- (void)handleWazeTelemetryForIdleCheck:(NSNotification *)note {
+    CAWazeTelemetryState *st = note.userInfo[@"state"] ?: [CAIPCBridge shared].latestTelemetry;
+    if (st && (st.speedKmh >= 3 || st.isNavigating)) {
+        self.lastNavMovingAt = [[NSDate date] timeIntervalSince1970];
+    }
+}
+
+- (void)updateParkedNavIdleTimer {
+    [self.parkedNavIdleTimer invalidate];
+    self.parkedNavIdleTimer = nil;
+
+    if (!self.isConnectedToExternalCarPlay || [CAPrefs shared].wazeKeepAliveBackground) return;
+    // Only monitor parked idle drain when a nav app is running in background (not visibly displayed in a pane)
+    BOOL navVisible = NO;
+    if (self.overlayVisible && self.carWorkspace) {
+        if (self.carWorkspace.mode == CAWorkspaceModeSingleApp &&
+            [CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID]) {
+            navVisible = YES;
+        } else if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen &&
+                   ([CAPrefs isNavigationBundleID:self.carWorkspace.leftBundleID] ||
+                    [CAPrefs isNavigationBundleID:self.carWorkspace.rightBundleID])) {
+            navVisible = YES;
+        }
+    }
+    if (navVisible) return;
+
+    if (self.lastNavMovingAt <= 0.0) {
+        self.lastNavMovingAt = [[NSDate date] timeIntervalSince1970];
+    }
+    self.parkedNavIdleTimer = [NSTimer scheduledTimerWithTimeInterval:30.0
+                                                               target:self
+                                                             selector:@selector(checkParkedBackgroundNavIdle)
+                                                             userInfo:nil
+                                                              repeats:YES];
+}
+
+- (void)checkParkedBackgroundNavIdle {
+    if (!self.isConnectedToExternalCarPlay || [CAPrefs shared].wazeKeepAliveBackground) {
+        [self.parkedNavIdleTimer invalidate];
+        self.parkedNavIdleTimer = nil;
+        return;
+    }
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    CAWazeTelemetryState *st = [CAIPCBridge shared].latestTelemetry;
+    if (st && (st.speedKmh >= 3 || st.isNavigating)) {
+        self.lastNavMovingAt = now;
+        return;
+    }
+    // If vehicle is parked (0 km/h, not navigating) for >= 180s while map is NOT visible on screen, stop background Waze/Maps!
+    if ((now - self.lastNavMovingAt) < 180.0) return;
+
+    NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps"];
+    for (NSString *mapBid in knownMaps) {
+        BOOL visibleNow = (self.overlayVisible && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:mapBid]);
+        if (!visibleNow && [[CAAppLauncher shared] isProcessRunningForBundleID:mapBid]) {
+            CALogInfo(@"WAZE", @"[PARKED-SLEEP] Vehicle stationary (0 km/h) for %.0fs with %@ hidden in background — closing to save battery.",
+                      (now - self.lastNavMovingAt), mapBid);
+            [[CAAppLauncher shared] closeAppOnCarPlayDetach:mapBid];
+        }
+    }
+}
+
 - (void)handlePrefsChanged {
     NSString *prefMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
     [[CAIPCBridge shared] syncActiveMapBundleID:prefMap];
     if (![CAPrefs shared].wazeKeepAliveBackground) {
         NSArray<NSString *> *knownMaps = @[@"com.waze.iphone", @"com.google.Maps"];
-        for (NSString *otherMap in knownMaps) {
-            BOOL visibleNow = (self.overlayVisible && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:otherMap]);
-            if (![otherMap isEqualToString:prefMap] && !visibleNow &&
-                [[CAAppLauncher shared] isProcessRunningForBundleID:otherMap]) {
-                [[CAAppLauncher shared] closeAppCompletely:otherMap];
+        BOOL bubbleOff = ([CAPrefs shared].bubbleDisplayMode == 0);
+        for (NSString *mapBid in knownMaps) {
+            BOOL visibleNow = (self.overlayVisible && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:mapBid]);
+            if (!visibleNow && [[CAAppLauncher shared] isProcessRunningForBundleID:mapBid]) {
+                if (bubbleOff || ![mapBid isEqualToString:prefMap]) {
+                    [[CAAppLauncher shared] closeAppOnCarPlayDetach:mapBid];
+                }
             }
         }
     }
@@ -534,11 +605,10 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     }
 
     // 1-Screen Floating Speed Bubble GPS Telemetry Provider (0-FPS / 0%-GPU Map Freeze):
-    // When entering 1-Screen media directly (e.g. YouTube) on a fresh drive after [CARPLAY-EXIT] closed Waze,
-    // silently bootstrap desiredMap off-CarPlay -> freeze GPU rendering (HEADLESS_GPS=1, 0 FPS) -> settle to
-    // normal backgrounding=1 so live km/h + speed limits + turn guidance stream into the 1-Screen Bubble
-    // WITHOUT ever switching to 2-Screen or leaving Waze running after CarPlay disconnects!
+    // Strictly disabled whenever Floating Bubble is OFF (default bubbleDisplayMode == 0) OR CarPlay screen is unavailable!
     BOOL want1ScreenBubbleNav = ([CAPrefs shared].enabled &&
+                                 [CAPrefs shared].bubbleDisplayMode != 0 &&
+                                 !self.carScreenTemporarilyUnavailable &&
                                  [self hasActiveCarPlayOrHeadUnitSession] &&
                                  self.overlayVisible &&
                                  self.carWorkspace != nil &&
@@ -548,6 +618,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                  ![CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID] &&
                                  [[CAAppLauncher shared] isAppInstalled:desiredMap] &&
                                  ![[CAAppLauncher shared] wasAppRecentlyClosedByUser:desiredMap]);
+    [self updateParkedNavIdleTimer];
     if (!want1ScreenBubbleNav) return;
 
     [self.navAppsUsedInCarPlaySession addObject:desiredMap];
@@ -1129,11 +1200,29 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 #pragma mark - Cross-Process IPC Actions from com.apple.CarPlayApp
 
+- (void)handleCarPlayConnectWithContentFrame:(CGRect)contentFrame
+                              fullScreenSize:(CGSize)fullSize
+                                   dockRight:(BOOL)dockRight
+                                    wireless:(BOOL)wireless
+                                    screenID:(NSString *)screenID {
+    self.detachedDueToScreenUnavailable = NO;
+    [self handleCarPlayAttachWithContentFrame:contentFrame
+                               fullScreenSize:fullSize
+                                    dockRight:dockRight
+                                     wireless:wireless
+                                     screenID:screenID];
+}
+
 - (void)handleCarPlayAttachWithContentFrame:(CGRect)contentFrame
                              fullScreenSize:(CGSize)fullSize
                                   dockRight:(BOOL)dockRight
                                    wireless:(BOOL)wireless
                                    screenID:(NSString *)screenID {
+    // Ignore passive layout CP_ATTACH packets that arrive after 60s grace detached while CarPlay screen is still unavailable!
+    if (self.detachedDueToScreenUnavailable && ![screenID isEqualToString:@"HEADUNIT_USB_SIM"]) {
+        CALogInfo(@"CARPLAY", @"[IDLE-GUARD] Ignored passive CP_ATTACH while CarPlay screen remains unavailable (prevents parked Waze/YouTube relaunch).");
+        return;
+    }
     BOOL returningFromCamera = self.carScreenTemporarilyUnavailable;
     self.carScreenTemporarilyUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
@@ -1151,6 +1240,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                         dockRight:(BOOL)dockRight
                                          wireless:(BOOL)wireless
                                          screenID:(NSString *)screenID {
+    self.detachedDueToScreenUnavailable = NO;
     self.carScreenTemporarilyUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
@@ -1167,6 +1257,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                          wireless:(BOOL)wireless
                          screenID:(NSString *)screenID {
     if (!bundleID.length) return;
+    self.detachedDueToScreenUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
@@ -1208,6 +1299,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                   wireless:(BOOL)wireless
                                   screenID:(NSString *)screenID {
     if (!bundleID.length) return;
+    self.detachedDueToScreenUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
@@ -1239,6 +1331,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                        dockRight:(BOOL)dockRight
                                         wireless:(BOOL)wireless
                                         screenID:(NSString *)screenID {
+    self.detachedDueToScreenUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
@@ -1273,6 +1366,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                               dockRight:(BOOL)dockRight
                                                wireless:(BOOL)wireless
                                                screenID:(NSString *)screenID {
+    self.detachedDueToScreenUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
@@ -1297,16 +1391,42 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleCarPlayHomeOrHide {
     if (!self.overlayVisible) return;
+    self.telemetryBootstrapGen++;
     [self.carWorkspace dismissInlinePicker];
     [self.carWorkspace hideOnCarKeyboardForBundleID:nil];
     if (self.carWorkspace.isCinemaFullscreenActive) {
         [self.carWorkspace setCinemaFullscreenActive:NO animated:NO];
     }
     self.overlayVisible = NO;
+
+    // Collect any navigation apps used so we can shut them down cleanly when Bubble is OFF (zero parked GPS drain!)
+    NSMutableSet<NSString *> *navToClose = [self.navAppsUsedInCarPlaySession mutableCopy] ?: [NSMutableSet set];
+    if (self.carWorkspace) {
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.leftBundleID]) [navToClose addObject:self.carWorkspace.leftBundleID];
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.rightBundleID]) [navToClose addObject:self.carWorkspace.rightBundleID];
+        if ([CAPrefs isNavigationBundleID:self.carWorkspace.activeSingleBundleID]) [navToClose addObject:self.carWorkspace.activeSingleBundleID];
+        // Release foreground hosted scenes immediately so YouTube & Waze drop to 0% GPU while on CarPlay Home!
+        [self.carWorkspace teardownAllHostedScenesAndRestore:YES];
+        [self.carWorkspace showHomeGrid];
+    }
+
+    if (![CADeskSimulatorManager shared].isPresentingSimulator &&
+        ![CAPrefs shared].wazeKeepAliveBackground &&
+        [CAPrefs shared].bubbleDisplayMode == 0) {
+        for (NSString *navBid in navToClose) {
+            if ([[CAAppLauncher shared] isProcessRunningForBundleID:navBid]) {
+                [[CAAppLauncher shared] closeAppOnCarPlayDetach:navBid];
+            }
+        }
+        [self.navAppsUsedInCarPlaySession removeAllObjects];
+    }
+
     [self syncCarRootWindowVisibility];
+    [self syncMapBackgroundKeepAlive];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
-    CALogInfo(@"CARPLAY", @"Hid CarAir workspace view to reveal native CarPlay.app Home (Speed Bubble remains live).");
+    CALogInfo(@"CARPLAY", @"Hid CarAir workspace to native CarPlay Home (released hosted scenes, bubbleMode=%ld).",
+              (long)[CAPrefs shared].bubbleDisplayMode);
 }
 
 #pragma mark - Left CarPlay Dock Full-Screen & Client Fullscreen Request Actions
@@ -1316,6 +1436,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
                                      dockRight:(BOOL)dockRight
                                       wireless:(BOOL)wireless
                                       screenID:(NSString *)screenID {
+    self.detachedDueToScreenUnavailable = NO;
     [self ensureWorkspaceAndMountingWithContentFrame:contentFrame
                                       fullScreenSize:fullSize
                                            dockRight:dockRight
@@ -1464,8 +1585,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleWirelessGraceExpired {
     self.wirelessGraceTimer = nil;
-    CALogInfo(@"CARPLAY", @"60s Wireless CarPlay grace window expired — detaching CarAir CarPlay session.");
+    CALogInfo(@"CARPLAY", @"60s Wireless CarPlay grace window expired — detaching CarAir CarPlay session & holding idle guard until screen returns.");
     [self handleCarPlayDetach];
+    self.detachedDueToScreenUnavailable = YES;
 }
 
 - (void)teardownCarDisplayWindowsOnly {
@@ -1487,6 +1609,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)handleCarPlayDetach {
     [self cancelWirelessGraceTimer];
+    [self.parkedNavIdleTimer invalidate];
+    self.parkedNavIdleTimer = nil;
+    self.detachedDueToScreenUnavailable = NO;
     [self markCarPlaySessionGuardActive:NO];
     [self restorePhoneBrightnessIfNeeded];
     [self snapshotActiveSessionForWirelessResume];

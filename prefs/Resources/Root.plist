@@ -279,13 +279,13 @@
 			<key>label</key>
 			<string>Bong Bóng Nổi Tự Tắt/Mở Theo Bản Đồ</string>
 			<key>footerText</key>
-			<string>Chế độ mặc định "Tự tắt/mở (1 cửa)": mở 1 cửa (như xem YouTube) tự động hiện bong bóng, mở 2 cửa Chia đôi tự động ẩn bong bóng. Bong bóng mặc định đi theo đúng bản đồ bạn đang mở (mở Google Maps sẽ là bong bóng Google Maps &amp; tắt sạch Waze; mở Waze sẽ là bong bóng Waze &amp; tắt sạch Google Maps) để thống nhất giao diện và giữ máy luôn mát, nhẹ.</string>
+			<string>Mặc định là "Tắt hẳn" ở cả 1 màn lẫn 2 màn hình để tuyệt đối không tự mở ngầm Waze gây tốn pin khi ngồi trên xe. Khi cần xem tốc độ trên 1 màn hình, bạn có thể chuyển sang "Tự tắt/mở (1 cửa)" hoặc bật nhanh trong nút App ngay trên màn hình xe.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSSegmentCell</string>
 			<key>default</key>
-			<integer>1</integer>
+			<integer>0</integer>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>

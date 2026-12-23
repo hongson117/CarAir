@@ -533,7 +533,16 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
     NSString *cmd = parts.firstObject ?: @"";
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([cmd isEqualToString:@"CP_ATTACH"]) {
+        if ([cmd isEqualToString:@"CP_CONNECT"]) {
+            CGRect cf = CGRectZero; CGSize fs = CGSizeZero; BOOL dr = NO, wl = NO; NSString *sid = @"";
+            if (CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid)) {
+                [[CACarPlayManager shared] handleCarPlayConnectWithContentFrame:cf
+                                                                 fullScreenSize:fs
+                                                                      dockRight:dr
+                                                                       wireless:wl
+                                                                       screenID:sid];
+            }
+        } else if ([cmd isEqualToString:@"CP_ATTACH"]) {
             CGRect cf = CGRectZero; CGSize fs = CGSizeZero; BOOL dr = NO, wl = NO; NSString *sid = @"";
             if (CAParseMetricsFields(parts, 1, &cf, &fs, &dr, &wl, &sid)) {
                 [[CACarPlayManager shared] handleCarPlayAttachWithContentFrame:cf
@@ -673,7 +682,8 @@ static BOOL CAParseMetricsFields(NSArray<NSString *> *parts,
         }
     }
     if (kv[@"dst"]) {
-        next.turnDistanceM = [kv[@"dst"] integerValue];
+        NSInteger rawDst = [kv[@"dst"] integerValue];
+        next.turnDistanceM = (rawDst >= 0 && rawDst <= 500000) ? rawDst : -1;
     }
     if (kv[@"st"]) {
         next.streetName = kv[@"st"];

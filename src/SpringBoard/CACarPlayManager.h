@@ -24,6 +24,11 @@
 - (void)handleClientRequestedFullscreen:(BOOL)fullscreen forBundleID:(NSString *)bundleID;
 
 // Cross-process IPC handlers invoked from com.apple.CarPlayApp via UDP 127.0.0.1:49721
+- (void)handleCarPlayConnectWithContentFrame:(CGRect)contentFrame
+                              fullScreenSize:(CGSize)fullSize
+                                   dockRight:(BOOL)dockRight
+                                    wireless:(BOOL)wireless
+                                    screenID:(NSString *)screenID;
 - (void)handleCarPlayAttachWithContentFrame:(CGRect)contentFrame
                              fullScreenSize:(CGSize)fullSize
                                   dockRight:(BOOL)dockRight

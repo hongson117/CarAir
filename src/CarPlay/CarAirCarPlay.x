@@ -43,6 +43,7 @@ static BOOL gSBOverlayVisible = NO;
 static BOOL gSBSplitActive = NO;
 static NSInteger gSBMode = 0;
 static BOOL gSBFullActive = NO;
+static BOOL gCarPlayScreenUnavailable = NO;
 static __weak DBDashboard *gCurrentDashboard = nil;
 static __weak DBRootStatusBarViewController *gActiveStatusBarVC = nil;
 static __weak UIButton *gActiveDockSplitButton = nil;
@@ -82,7 +83,7 @@ static void CAUpdateDockSplitButtonHighlight(void) {
             ? [UIColor colorWithRed:0.12 green:0.76 blue:0.40 alpha:1.0]
             : [UIColor colorWithRed:0.12 green:0.60 blue:0.35 alpha:0.88];
     }
-    if (gActiveStatusBarVC) {
+    if (gActiveStatusBarVC && !gCarPlayScreenUnavailable) {
         if (gActiveStatusBarVC.isViewLoaded && gActiveStatusBarVC.view) {
             [gActiveStatusBarVC.view setNeedsLayout];
         }
@@ -552,6 +553,15 @@ static void CARefreshCarPlayDockForBundleID(DBDashboard *dash, NSString *bundleI
 
 static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
     if (![CAPrefs shared].enabled) return;
+    // CRITICAL (proven on VF8 v2.4.4 logs 10:10 / 14:07 / 14:58 / 15:03):
+    // When CarPlay screen is unavailable (parked/VF8 native UI/camera), NEVER emit passive layout CP_ATTACH
+    // (StatusBarVCLayout / RootVCLayout), otherwise handleCarPlayDetach -> SB_STATE|visible=0 triggers an instant
+    // 20ms re-attach storm that relaunches YouTube + Waze while the user isn't even using CarPlay!
+    BOOL isRealScreenWake = ([reason isEqualToString:@"screenDidBecomeAvailable"] ||
+                             [reason isEqualToString:@"handleConnect"]);
+    if (gCarPlayScreenUnavailable && !isRealScreenWake) {
+        return;
+    }
     if (dash) gCurrentDashboard = dash;
     NSString *metrics = CABuildDashboardMetricsPayload(dash);
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -569,6 +579,8 @@ static void CASendDashboardAttach(DBDashboard *dash, NSString *reason) {
     CALogInfo(@"CARPLAY", @"[CarPlay.app -> SpringBoard] CP_ATTACH (%@): %@", reason, metrics);
     if ([reason isEqualToString:@"screenDidBecomeAvailable"]) {
         CASendToSpringBoard([NSString stringWithFormat:@"CP_SCREEN_RETURN|%@", metrics]);
+    } else if ([reason isEqualToString:@"handleConnect"]) {
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_CONNECT|%@", metrics]);
     } else {
         CASendToSpringBoard([NSString stringWithFormat:@"CP_ATTACH|%@", metrics]);
     }
@@ -955,7 +967,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1370,6 +1382,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
     DBDashboard *dash = %orig;
     if (dash) {
         gCurrentDashboard = dash;
+        gCarPlayScreenUnavailable = NO;
         gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
         dispatch_async(dispatch_get_main_queue(), ^{
             CAReconcileCarPlayApplicationLibrary(nil);
@@ -1382,6 +1395,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)handleConnect {
     %orig;
     gCurrentDashboard = self;
+    gCarPlayScreenUnavailable = NO;
     gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CAReconcileCarPlayApplicationLibrary(nil);
     CASendDashboardAttach(self, @"handleConnect");
@@ -1390,6 +1404,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)_handleCarPlayUIReady {
     %orig;
     gCurrentDashboard = self;
+    gCarPlayScreenUnavailable = NO;
     gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CAReconcileCarPlayApplicationLibrary(nil);
     CASendDashboardAttach(self, @"carPlayUIReady");
@@ -1398,6 +1413,7 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 - (void)_screenDidBecomeAvailable:(id)arg1 {
     %orig;
     gCurrentDashboard = self;
+    gCarPlayScreenUnavailable = NO;
     gLastDashboardConnectAt = [[NSDate date] timeIntervalSince1970];
     CASendDashboardAttach(self, @"screenDidBecomeAvailable");
 }
@@ -1503,11 +1519,13 @@ viewAreaDidChangeFromViewAreaFrame:(CGRect)fromFrame
 }
 
 - (void)_screenDidBecomeUnavailable:(id)arg1 {
+    gCarPlayScreenUnavailable = YES;
     CASendToSpringBoard(@"CP_UNAVAILABLE");
     %orig;
 }
 
 - (void)invalidate {
+    gCarPlayScreenUnavailable = YES;
     if (gCurrentDashboard == self) {
         gCurrentDashboard = nil;
     }
@@ -1555,13 +1573,13 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.4 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.5 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
         %init;
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.4|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

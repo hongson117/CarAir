@@ -299,12 +299,16 @@
         NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:deadBid];
         BOOL userClosed = [[CAAppLauncher shared] wasAppRecentlyClosedByUser:deadBid];
         BOOL isMapApp = [CAPrefs isNavigationBundleID:deadBid];
+        Class lsCls = NSClassFromString(@"SBLockScreenManager");
+        BOOL phoneUnlocked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+            ? ![[lsCls sharedInstance] isUILocked] : NO;
 
-        // Recover once if an actively visible pane's FBScene invalidates unexpectedly (and wasn't closed by the user);
-        // hidden panes already returned at line 289 so background maps are never force-opened.
-        if (!userClosed && self.crashRecoveryCount < 1) {
+        // Only auto-recover a media pane if the iPhone is LOCKED (background Jetsam kill while driving);
+        // if the user unlocked the iPhone and swiped up to close YouTube/Waze manually while sitting in the car,
+        // NEVER force-relaunch it behind their back!
+        if (!userClosed && !isMapApp && !phoneUnlocked && self.crashRecoveryCount < 1) {
             self.crashRecoveryCount++;
-            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted media FBScene invalidated for %@ — auto-recovering once...", deadBid);
+            CALogWarn(@"SCENE", @"[SAFEGUARD] Hosted media FBScene invalidated for %@ while phone locked — auto-recovering once...", deadBid);
             self.placeholderOverlay.hidden = NO;
             self.placeholderOverlay.alpha = 1.0;
             self.retryButton.hidden = YES;
@@ -321,8 +325,8 @@
                 [strongSelf loadAppWithBundleID:relaunchBid];
             });
         } else {
-            CALogInfo(@"SCENE", @"Hosted FBScene ended for %@ (userClosed=%d, isMap=%d) — staying closed until user taps reopen.",
-                      deadBid, userClosed, isMapApp);
+            CALogInfo(@"SCENE", @"Hosted FBScene ended for %@ (userClosed=%d, isMap=%d, phoneUnlocked=%d) — staying closed until user taps reopen.",
+                      deadBid, userClosed, isMapApp, phoneUnlocked);
             [self.spinner stopAnimating];
             self.placeholderOverlay.hidden = NO;
             self.placeholderOverlay.alpha = 1.0;
