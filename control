@@ -1,6 +1,6 @@
 Package: com.carair.tweak
 Name: CarAir
-Version: 2.4.6
+Version: 2.4.7
 Architecture: iphoneos-arm
 Description: Full Multi-Process Wired & Wireless CarPlay App Bridge, 1-Screen Full-Max Cinema Mode & Theater Playback Control Bar (YouTube, TorrPlayer, Aces, IPTV...), Split-Screen (Media + Waze / Google Maps), Dynamic Map-Unified Speed Bubble, On-Car Touch Keyboard, and Diagnostic Logger for iOS 15-16.
 Maintainer: CarAir Dev

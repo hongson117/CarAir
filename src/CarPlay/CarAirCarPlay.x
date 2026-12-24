@@ -496,17 +496,35 @@ static void CADeactivateNativeCarPlaySceneIfNeeded(DBDashboard *dash, void (^com
         ?: NSClassFromString(@"CARApplicationInfo");
     id ws = ((id (*)(id, SEL))objc_msgSend)(d, wsSel);
 
-    if (activeBid.length && reqCls && proxyCls && infoCls && ws &&
+    if (activeBid.length && reqCls && ws &&
         [ws respondsToSelector:NSSelectorFromString(@"requestStateChange:")]) {
         @try {
-            id proxy = [proxyCls applicationProxyForIdentifier:activeBid];
-            SEL initProxySel = NSSelectorFromString(@"initWithApplicationProxy:");
-            if (proxy && [infoCls instancesRespondToSelector:initProxySel]) {
-                id appInfo = ((id (*)(id, SEL, id))objc_msgSend)([infoCls alloc], initProxySel, proxy);
+            id appInfo = nil;
+            SEL sceneInfoSel = NSSelectorFromString(@"applicationInfoForScene:");
+            if (fgScene && [d respondsToSelector:sceneInfoSel]) {
+                appInfo = ((id (*)(id, SEL, id))objc_msgSend)(d, sceneInfoSel, fgScene);
+            }
+            if (!appInfo && gActiveAppLibrary) {
+                SEL infoBidSel = NSSelectorFromString(@"applicationInfoForBundleIdentifier:");
+                if ([gActiveAppLibrary respondsToSelector:infoBidSel]) {
+                    appInfo = ((id (*)(id, SEL, id))objc_msgSend)(gActiveAppLibrary, infoBidSel, activeBid);
+                }
+            }
+            if (!appInfo && proxyCls && infoCls) {
+                LSApplicationProxy *proxy = [proxyCls applicationProxyForIdentifier:activeBid];
+                BOOL isInst = [proxy respondsToSelector:@selector(isInstalled)] ? [proxy isInstalled] : NO;
+                NSURL *bURL = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
+                SEL initProxySel = NSSelectorFromString(@"initWithApplicationProxy:");
+                if (proxy && isInst && bURL.isFileURL && bURL.path.length > 0 &&
+                    [infoCls instancesRespondToSelector:initProxySel]) {
+                    appInfo = ((id (*)(id, SEL, id))objc_msgSend)([infoCls alloc], initProxySel, proxy);
+                }
+            }
+            if (appInfo) {
                 id req = [[reqCls alloc] init];
                 SEL deactSel = NSSelectorFromString(@"deactivateApplication:");
                 SEL compSel = NSSelectorFromString(@"setCompletionHandler:");
-                if (appInfo && [req respondsToSelector:deactSel]) {
+                if ([req respondsToSelector:deactSel]) {
                     ((void (*)(id, SEL, id))objc_msgSend)(req, deactSel, appInfo);
                     if ([req respondsToSelector:compSel] && completion) {
                         ((void (*)(id, SEL, id))objc_msgSend)(req, compSel, ^(__unused id res) {
@@ -666,6 +684,21 @@ static CRCarPlayAppDeclaration *CABuildSyntheticDeclaration(NSString *bundleID, 
     return decl;
 }
 
+static BOOL CAIsSafeInstalledApplicationProxy(LSApplicationProxy *proxy) {
+    if (!proxy) return NO;
+    if ([proxy respondsToSelector:@selector(isInstalled)] && ![proxy isInstalled]) return NO;
+    if ([proxy respondsToSelector:@selector(isPlaceholder)] && [proxy isPlaceholder]) return NO;
+    if ([proxy respondsToSelector:@selector(isLaunchProhibited)] && [proxy isLaunchProhibited]) return NO;
+    NSURL *bURL = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
+    if (![bURL isKindOfClass:[NSURL class]] || !bURL.isFileURL || !bURL.path.length) return NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:bURL.path]) return NO;
+    if ([proxy respondsToSelector:@selector(bundleExecutable)]) {
+        NSString *execName = [proxy bundleExecutable];
+        if (![execName isKindOfClass:[NSString class]] || !execName.length) return NO;
+    }
+    return YES;
+}
+
 static void CAReconcileCarPlayApplicationLibrary(id library) {
     id lib = library ?: gActiveAppLibrary;
     if (!lib) {
@@ -681,9 +714,29 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
     SEL infoForBidSel = NSSelectorFromString(@"applicationInfoForBundleIdentifier:");
     SEL addProxySel = NSSelectorFromString(@"addApplicationProxy:withOverrideURL:");
     SEL notifyAddSel = NSSelectorFromString(@"_notifyDidAddApplications:");
-    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
-    if (!proxyCls || ![lib respondsToSelector:infoForBidSel] || ![lib respondsToSelector:addProxySel]) {
+    if (![lib respondsToSelector:infoForBidSel] || ![lib respondsToSelector:addProxySel]) {
         return;
+    }
+
+    // CRITICAL ON iOS 15 (proven by CarPlay-223138.ips):
+    // [LSApplicationProxy applicationProxyForIdentifier:] returns a ghost uninstalled stub with bundleURL==nil
+    // for apps not installed on the device. Passing that stub to addApplicationProxy:withOverrideURL:nil fires
+    // BSInvalidCondition (brk 0 / SIGTRAP) inside -[FBSApplicationInfo _initWithApplicationProxy:overrideURL:]!
+    // ALWAYS resolve strictly from LSApplicationWorkspace.allInstalledApplications + verify bundleURL on disk!
+    NSMutableDictionary<NSString *, LSApplicationProxy *> *installedMap = [NSMutableDictionary dictionary];
+    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+    if (wsCls && [wsCls respondsToSelector:@selector(defaultWorkspace)]) {
+        @try {
+            LSApplicationWorkspace *ws = [wsCls defaultWorkspace];
+            for (LSApplicationProxy *p in [ws allInstalledApplications]) {
+                NSString *pBid = [p respondsToSelector:@selector(applicationIdentifier)] ? [p applicationIdentifier] : nil;
+                if (pBid.length && CAIsSafeInstalledApplicationProxy(p)) {
+                    installedMap[pBid] = p;
+                }
+            }
+        } @catch (NSException *e) {
+            CALogWarn(@"CARPLAY", @"LSApplicationWorkspace allInstalledApplications exception: %@", e);
+        }
     }
 
     NSMutableArray *addedInfos = [NSMutableArray array];
@@ -692,8 +745,8 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
         @try {
             id existing = ((id (*)(id, SEL, id))objc_msgSend)(lib, infoForBidSel, bid);
             if (!existing) {
-                LSApplicationProxy *proxy = [proxyCls applicationProxyForIdentifier:bid];
-                if (proxy && !proxy.isPlaceholder && !proxy.isLaunchProhibited) {
+                LSApplicationProxy *proxy = installedMap[bid];
+                if (proxy && CAIsSafeInstalledApplicationProxy(proxy)) {
                     ((void (*)(id, SEL, id, id))objc_msgSend)(lib, addProxySel, proxy, nil);
                     id newlyAdded = ((id (*)(id, SEL, id))objc_msgSend)(lib, infoForBidSel, bid);
                     if (newlyAdded) {
@@ -701,7 +754,7 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
                     }
                 }
             } else {
-                // Ensure _carPlayDeclaration is present on already-loaded DBApplicationInfo
+                // Ensure _carPlayDeclaration is present on already-loaded DBApplicationInfo / CARApplicationInfo
                 if ([existing respondsToSelector:@selector(carPlayDeclaration)] && ![existing carPlayDeclaration]) {
                     Ivar iv = class_getInstanceVariable([existing class], "_carPlayDeclaration");
                     if (iv) {
@@ -718,7 +771,7 @@ static void CAReconcileCarPlayApplicationLibrary(id library) {
     if (addedInfos.count > 0 && [lib respondsToSelector:notifyAddSel]) {
         @try {
             ((void (*)(id, SEL, id))objc_msgSend)(lib, notifyAddSel, addedInfos);
-            CALogInfo(@"CARPLAY", @"Injected %lu bridged iOS apps into CarPlay.app FBSApplicationLibrary!",
+            CALogInfo(@"CARPLAY", @"Injected %lu installed bridged iOS apps into CarPlay.app FBSApplicationLibrary!",
                       (unsigned long)addedInfos.count);
         } @catch (__unused NSException *e) {}
     }
@@ -969,7 +1022,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.7|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1077,6 +1130,34 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
     return policy;
 }
 
+%hook FBSApplicationLibraryConfiguration
+
+- (void)setInstalledApplicationFilter:(BOOL (^)(id proxy))filter {
+    if (!filter) {
+        %orig(filter);
+        return;
+    }
+    BOOL (^origFilter)(id) = [filter copy];
+    BOOL (^wrapped)(id) = ^BOOL(id proxy) {
+        if (origFilter(proxy)) return YES;
+        if (![CAPrefs shared].enabled || !proxy) return NO;
+        NSString *bid = CABundleIDFromDashboardObject(proxy);
+        if (!bid.length && [proxy respondsToSelector:@selector(applicationIdentifier)]) {
+            bid = [(id)proxy performSelector:@selector(applicationIdentifier)];
+        }
+        if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+            if ([proxy isKindOfClass:NSClassFromString(@"LSApplicationProxy")]) {
+                return CAIsSafeInstalledApplicationProxy((LSApplicationProxy *)proxy);
+            }
+            return YES;
+        }
+        return NO;
+    };
+    %orig(wrapped);
+}
+
+%end
+
 %hook DashBoard
 
 - (id)_newApplicationLibrary {
@@ -1164,6 +1245,9 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
 
 - (BOOL)isValid {
     if ([CAPrefs shared].enabled && [[CAPrefs shared] isAppBridged:[self bundleIdentifier]]) {
+        if ([self respondsToSelector:@selector(isInstalled)] && ![(id)self isInstalled]) {
+            return %orig;
+        }
         return YES;
     }
     return %orig;
@@ -1277,6 +1361,28 @@ static CRCarPlayAppPolicy *CAApplyBridgedPolicyInCarPlay(CRCarPlayAppPolicy *pol
         }
         if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
             CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"SBHIconManager");
+            return;
+        }
+        if (gSBOverlayVisible) {
+            CASendToSpringBoard(@"CP_HIDE");
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook DBDashboardHomeViewController
+
+- (void)iconManager:(id)mgr launchIconForIconView:(id)iconView {
+    if ([CAPrefs shared].enabled && iconView) {
+        id icon = [iconView respondsToSelector:@selector(icon)] ? [iconView performSelector:@selector(icon)] : nil;
+        NSString *bid = CABundleIDFromDashboardObject(icon);
+        if ([bid isEqualToString:@"com.apple.Music"]) {
+            CASendToSpringBoard(@"CP_MUSIC_ALLOW|1");
+        }
+        if (bid.length && [[CAPrefs shared] isAppBridged:bid]) {
+            CARequestOpenBridgedAppFromCarPlay(bid, gCurrentDashboard, @"HomeVCLaunchIcon");
             return;
         }
         if (gSBOverlayVisible) {
@@ -1581,6 +1687,9 @@ transitionControlType:(NSUInteger)ctrlType {
         Class dashAppCls = objc_getClass("DashBoard") ?: objc_getClass("CARApplication");
         Class dashCls    = objc_getClass("DBDashboard") ?: objc_getClass("CARDashboard");
         Class rootVCCls  = objc_getClass("DBDashboardRootViewController") ?: objc_getClass("_CARDashboardRootViewController");
+        Class homeVCCls  = objc_getClass("DBDashboardHomeViewController")
+                        ?: objc_getClass("_DBDashboardHomeViewController")
+                        ?: objc_getClass("_CARDashboardHomeViewController");
         Class sbVCCls    = objc_getClass("DBRootStatusBarViewController") ?: objc_getClass("CARRootStatusBarViewController");
         Class dockVCCls  = objc_getClass("DBAppDockViewController") ?: objc_getClass("CARAppDockViewController");
         Class envCls     = objc_getClass("DBEnvironmentConfiguration") ?: objc_getClass("CAREnvironmentConfiguration");
@@ -1589,13 +1698,15 @@ transitionControlType:(NSUInteger)ctrlType {
         Class leafDsCls  = objc_getClass("DBLeafIconDataSource") ?: objc_getClass("CARLeafIconDataSource");
         Class focusCls   = objc_getClass("DBFocusController") ?: objc_getClass("CARFocusController");
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.6 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu, dashCls=%@, rootVC=%@)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.7 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu, dashCls=%@, rootVC=%@, homeVC=%@)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
                   dashCls ? NSStringFromClass(dashCls) : @"nil",
-                  rootVCCls ? NSStringFromClass(rootVCCls) : @"nil");
+                  rootVCCls ? NSStringFromClass(rootVCCls) : @"nil",
+                  homeVCCls ? NSStringFromClass(homeVCCls) : @"nil");
         %init(DashBoard = dashAppCls,
               DBDashboard = dashCls,
               DBDashboardRootViewController = rootVCCls,
+              DBDashboardHomeViewController = homeVCCls,
               DBRootStatusBarViewController = sbVCCls,
               DBAppDockViewController = dockVCCls,
               DBEnvironmentConfiguration = envCls,
@@ -1604,9 +1715,9 @@ transitionControlType:(NSUInteger)ctrlType {
               DBLeafIconDataSource = leafDsCls,
               DBFocusController = focusCls);
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.7|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.7|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

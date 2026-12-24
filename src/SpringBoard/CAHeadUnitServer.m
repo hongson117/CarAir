@@ -964,7 +964,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             bubVis = NO;
         }
         statusDict = @{
-            @"version" : @"2.4.6",
+            @"version" : @"2.4.7",
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
             @"overlayVisible" : @(cpm.isOverlayVisible),

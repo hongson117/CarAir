@@ -35,6 +35,9 @@ struct SBIconImageInfo {
 @property (nonatomic, readonly) BOOL isLaunchProhibited;
 @property (nonatomic, readonly) BOOL isPlaceholder;
 @property (nonatomic, readonly) BOOL isRestricted;
+@property (nonatomic, readonly) BOOL isInstalled;
+@property (nonatomic, readonly) NSURL *bundleURL;
+@property (nonatomic, readonly) NSString *bundleExecutable;
 - (NSString *)localizedNameForContext:(NSString *)context;
 - (NSString *)localizedName;
 @end

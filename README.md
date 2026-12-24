@@ -1,4 +1,4 @@
-# CarAir (`com.carair.tweak`) — v2.4.6
+# CarAir (`com.carair.tweak`) — v2.4.7
 
 Tweak **CarPlay đa nhiệm miễn phí & mã nguồn mở** thay thế trọn vẹn CarBridge cho **iOS 15 – iOS 16 Jailbreak** (`Dopamine 2 / palera1n Rootless arm64`, `Dopamine-RootHide arm64e`, và `Rootful arm`), hỗ trợ cả **CarPlay có dây (Wired)** lẫn **CarPlay không dây (Wireless / AirPlay 2)**.
 
@@ -8,7 +8,7 @@ Tweak **CarPlay đa nhiệm miễn phí & mã nguồn mở** thay thế trọn v
 
 ---
 
-## Tính năng nổi bật (v2.4.6)
+## Tính năng nổi bật (v2.4.7)
 
 - **Cầu nối ứng dụng CarPlay toàn diện (hỗ trợ cả iOS 15 `CAR*` & iOS 16 `DB*`):**
   - Mở mọi ứng dụng iPhone hoặc TrollStore trực tiếp trên màn hình xe với giao diện cảm ứng đầy đủ (YouTube, Waze / Waze Mod, Google Maps, Safari, IPTV, TorrPlayer, SenPlayer, Aces...) qua `CarKit` và `CarPlay.app` (`DashBoard` trên iOS 16 / `CARDashboard` trên iOS 15).
