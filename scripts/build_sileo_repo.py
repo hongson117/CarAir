@@ -242,9 +242,9 @@ def main():
                     {
                         "class": "DepictionMarkdownView",
                         "markdown": (
+                            "- **Hỗ trợ trọn vẹn iOS 15 & Dopamine 2 Rootless (`v2.4.6`):** Sửa phụ thuộc `ellekit | mobilesubstrate` để Sileo trên Dopamine 2 Rootless cài trực tiếp 1 chạm, sửa lỗi đường dẫn đôi `/var/jb/var/jb/` của `CarAirPrefs.plist` để hiện đầy đủ mục Cài đặt trên Rootless, và bổ sung ánh xạ động toàn bộ bộ class CarPlay iOS 15 (`CARDashboard`, `_CARDashboardRootViewController`, `CARRootStatusBarViewController`, `CARAppDockViewController`...) song song với iOS 16 (`DB*`).\n"
                             "- **Tiết kiệm pin tối đa & Mặc định tắt Bong bóng (`v2.4.5`):** Mặc định tắt hẳn Bong bóng ở cả 1 màn lẫn 2 màn hình để không tự chạy ngầm Waze gây hao pin khi ngồi trên xe; tắt sạch Waze ngay khi chuyển về 1 màn, thoát về Home CarPlay hoặc đỗ xe đứng yên 0 km/h; chặn triệt để lỗi tự nối lại sau 20 ms khi màn hình CarPlay đang ẩn.\n"
-                            "- **Tự động phát lại YouTube sau Camera 360° xe VinFast VF8 (`v2.4.4`):** Khôi phục phát lại YouTube chuẩn xác bằng `MEDIA_CAR_RETURN|FORCE` và `MRMediaRemoteSendCommand(kMRPlay)` có xác thực đúng PID (tuyệt đối không đánh thức Apple Music).\n"
-                            "- **Chuẩn khung hình VinFast VF8 & Chia đôi mượt mà (`v2.4.1–v2.4.3`):** Giữ đúng thanh công cụ CarPlay bên trái (`▢ 1 / ◫ 2`, `App`, `⛶ Full`), hỗ trợ Waze Mod & Google Maps, xem phim Full màn kèm nút `← Trở về`."
+                            "- **Tự động phát lại YouTube sau Camera 360° xe VinFast VF8 (`v2.4.4`):** Khôi phục phát lại YouTube chuẩn xác bằng `MEDIA_CAR_RETURN|FORCE` và `MRMediaRemoteSendCommand(kMRPlay)` có xác thực đúng PID (tuyệt đối không đánh thức Apple Music)."
                         ),
                     },
                 ],

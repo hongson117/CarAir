@@ -489,9 +489,11 @@ static void CADeactivateNativeCarPlaySceneIfNeeded(DBDashboard *dash, void (^com
 
     id fgScene = ((id (*)(id, SEL))objc_msgSend)(d, fgSceneSel);
     NSString *activeBid = fgScene ? ((id (*)(id, SEL, id))objc_msgSend)(d, activeBidSel, fgScene) : nil;
-    Class reqCls = NSClassFromString(@"DBMutableWorkspaceStateChangeRequest");
+    Class reqCls = NSClassFromString(@"DBMutableWorkspaceStateChangeRequest")
+        ?: NSClassFromString(@"CARMutableWorkspaceStateChangeRequest");
     Class proxyCls = NSClassFromString(@"LSApplicationProxy");
-    Class infoCls = NSClassFromString(@"DBApplicationInfo");
+    Class infoCls = NSClassFromString(@"DBApplicationInfo")
+        ?: NSClassFromString(@"CARApplicationInfo");
     id ws = ((id (*)(id, SEL))objc_msgSend)(d, wsSel);
 
     if (activeBid.length && reqCls && proxyCls && infoCls && ws &&
@@ -967,7 +969,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1557,6 +1559,7 @@ transitionControlType:(NSUInteger)ctrlType {
     @autoreleasepool {
         dlopen("/System/Library/PrivateFrameworks/CarKit.framework/CarKit", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/CarPlayServices.framework/CarPlayServices", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/CarPlaySupport.framework/CarPlaySupport", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/DashBoard.framework/DashBoard", RTLD_NOW);
         dlopen("/System/Library/PrivateFrameworks/SpringBoardHome.framework/SpringBoardHome", RTLD_NOW);
 
@@ -1573,13 +1576,37 @@ transitionControlType:(NSUInteger)ctrlType {
             }
         });
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.5 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu)!",
-                  getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count);
-        %init;
+        // Dynamic iOS 16 (DashBoard.framework DB*) + iOS 15 (CarPlay.app built-in CAR*) runtime class resolution
+        // Verified against real iOS 16.7.12 (20H364) and real iOS 15.8.4 (19H390) CarPlay.app binaries!
+        Class dashAppCls = objc_getClass("DashBoard") ?: objc_getClass("CARApplication");
+        Class dashCls    = objc_getClass("DBDashboard") ?: objc_getClass("CARDashboard");
+        Class rootVCCls  = objc_getClass("DBDashboardRootViewController") ?: objc_getClass("_CARDashboardRootViewController");
+        Class sbVCCls    = objc_getClass("DBRootStatusBarViewController") ?: objc_getClass("CARRootStatusBarViewController");
+        Class dockVCCls  = objc_getClass("DBAppDockViewController") ?: objc_getClass("CARAppDockViewController");
+        Class envCls     = objc_getClass("DBEnvironmentConfiguration") ?: objc_getClass("CAREnvironmentConfiguration");
+        Class appInfCls  = objc_getClass("DBApplicationInfo") ?: objc_getClass("CARApplicationInfo");
+        Class iconMdCls  = objc_getClass("DBIconModel") ?: objc_getClass("CARIconModel");
+        Class leafDsCls  = objc_getClass("DBLeafIconDataSource") ?: objc_getClass("CARLeafIconDataSource");
+        Class focusCls   = objc_getClass("DBFocusController") ?: objc_getClass("CARFocusController");
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.4.6 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu, dashCls=%@, rootVC=%@)!",
+                  getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
+                  dashCls ? NSStringFromClass(dashCls) : @"nil",
+                  rootVCCls ? NSStringFromClass(rootVCCls) : @"nil");
+        %init(DashBoard = dashAppCls,
+              DBDashboard = dashCls,
+              DBDashboardRootViewController = rootVCCls,
+              DBRootStatusBarViewController = sbVCCls,
+              DBAppDockViewController = dockVCCls,
+              DBEnvironmentConfiguration = envCls,
+              DBApplicationInfo = appInfCls,
+              DBIconModel = iconMdCls,
+              DBLeafIconDataSource = leafDsCls,
+              DBFocusController = focusCls);
+
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.5|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.4.6|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {
