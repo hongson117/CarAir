@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-REPO_URL = os.environ.get("CARAIR_REPO_URL", "https://hongson117.github.io/CarAir").rstrip("/")
+REPO_URL = os.environ.get("CARAIR_REPO_URL", "https://hongson117.github.io/carair").rstrip("/")
 
 
 def hashes_and_size(path: str):

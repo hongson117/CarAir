@@ -1,22 +1,53 @@
-# CarAir (`com.carair.tweak`) — v2.0.0
+# CarAir (`com.carair.tweak`) — v2.4.6
 
-Full **Multi-Process Wired & Wireless CarPlay** App Bridge (`com.apple.CarPlayApp` + `SpringBoard` External `UIRootSceneWindow`) + Dual-App Split-Screen Multitasking (`YouTube + Waze Mod`) + **Waze Mod Floating Speed/Limit Bubble** + **USB PC CarPlay Head-Unit Emulator** + **Multi-Process Diagnostic Logger** for iOS 15–16 (`Dopamine-RootHide` `arm64e`, `Dopamine 2 / palera1n Rootless` `arm64`, and `Rootful` `arm`).
+Tweak **CarPlay đa nhiệm miễn phí & mã nguồn mở** thay thế trọn vẹn CarBridge cho **iOS 15 – iOS 16 Jailbreak** (`Dopamine 2 / palera1n Rootless arm64`, `Dopamine-RootHide arm64e`, và `Rootful arm`), hỗ trợ cả **CarPlay có dây (Wired)** lẫn **CarPlay không dây (Wireless / AirPlay 2)**.
 
-- **Sileo / Zebra / Cydia APT Repo:** `https://carair.hongson1812.workers.dev/`
+- **Nguồn Sileo / Zebra (GitHub Pages):** `https://hongson117.github.io/carair/`
+- **Tải trực tiếp file `.deb` (GitHub Releases):** `https://github.com/hongson117/carair/releases/latest`
+- **Hỗ trợ nền tảng:** iOS 15.x & iOS 16.x Jailbreak (`ElleKit`, `Substitute`, `Cydia Substrate`, `libhooker`)
 
-## Key Features
-- **Full Wired & Wireless CarPlay App Bridge (CarBridge replacement):**
-  - Whitelists any iOS or TrollStore app onto the CarPlay Home Screen via `CarKit` (`CRCarPlayAppDeclaration`, `CRCarPlayAppPolicyEvaluator`) and `DashBoard.framework` (`DBEnvironmentConfiguration`, `DBApplicationInfo`, `DBIconModel`, `DBDashboard`), bypassing `CPTemplate` restrictions so navigation & video apps render full touch UI.
-  - **Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast / OEM Wi-Fi) Hardening:**
-    - Blocks `AVPlayer` AirPlay 2 external-playback hijacking and `UIScreen.isCaptured` / secondary screen lockouts so YouTube, Safari, IPTV, and Waze Mod render live inline video & maps over Wireless CarPlay instead of showing `"AirPlay Connected"`.
-    - Keeps hosted scenes bound to `UIUserInterfaceIdiomPhone` while `UIScenePresentationManager` hardware-composites `IOSurface` frames onto the Wireless CarPlay stream, and blocks `DBDashboard` background `CPTemplate` hijacking on Waze Mod.
-    - Prevents `SBMainDisplaySceneManager` (`SBSuspendedUnderLockManager`) from suspending hosted apps when the iPhone is unplugged on battery with screen locked in your pocket.
-    - Includes a **60s Wireless Wi-Fi Drop Grace Window & 90s Auto-Resume** + `>= 375x460pt` 2D logical viewport clamping for compact (`800x480`, `1280x720@2x`) and ultrawide (`1280x480`) wireless head-units.
-- **Live Split-Screen Multitasking (`YouTube + Waze Mod`):** Runs two live interactive `FBScene` applications side-by-side (`40:60`, `50:50`, `60:40`, `70:30`, drag-to-resize, 1-tap `⇄` Swap, inline app switcher) using `FBApplicationUpdateScenesTransaction`.
-- **Waze Mod (`com.waze.iphone` v5.23.0) Full Compatibility & Floating Bubble (`CAWazeBubbleView`):**
-  - Displays live speed (`km/h`), red-ring traffic speed-limit sign (`50`, `60`, `80`...), next turn arrow + distance, and camera/traffic alerts floating over CarPlay Home, Full-Screen YouTube, and Split-Screen.
-  - Supports **Horizontal** and **Vertical (CarPlay Dock)** layouts (double-tap to morph, drag with magnetic edge/Dock snap, single-tap to focus/split Waze).
-  - Keeps `Waze Mod` running and speaking Vietnamese voice alerts (`Mẫn Nhi`) in background with `AVAudioSession` audio mixing/ducking over YouTube.
-  - Triple-source telemetry over `lo0` loopback (`127.0.0.1`, 100% immune to Wireless CarPlay non-Internet Wi-Fi AP routing): safe ABI-verified chained hooks after `WazeMod.framework`, localhost `HLP/1` WebSocket receiver (`127.0.0.1:49722/hlp`), and `SpringBoard` GPS speed fallback.
-- **Multi-Process Diagnostic Logging (`CarAir.log`):** Localhost UDP bridge (`127.0.0.1:49721`) aggregates structured logs (`[BOOT]`, `[CARPLAY]`, `[SCENE]`, `[SPLIT]`, `[WAZE]`, `[BUBBLE]`, `[AUDIO]`, `[MEM]`, `[CRASH]`) from `SpringBoard` and sandboxed client apps into a single filterable & shareable viewer in `Settings -> CarAir`.
-- **3D Brand Identity & 16:9 / Wireless Viewport Desk Simulator:** Test both full 16:9 and compact `1280x720@2x` (`640x360pt`) Wireless CarPlay layouts right on the iPhone before walking out to the car.
+---
+
+## Tính năng nổi bật (v2.4.6)
+
+- **Cầu nối ứng dụng CarPlay toàn diện (hỗ trợ cả iOS 15 `CAR*` & iOS 16 `DB*`):**
+  - Mở mọi ứng dụng iPhone hoặc TrollStore trực tiếp trên màn hình xe với giao diện cảm ứng đầy đủ (YouTube, Waze / Waze Mod, Google Maps, Safari, IPTV, TorrPlayer, SenPlayer, Aces...) qua `CarKit` và `CarPlay.app` (`DashBoard` trên iOS 16 / `CARDashboard` trên iOS 15).
+  - Bỏ hoàn toàn giới hạn `CPTemplate` cứng nhắc của Apple, hỗ trợ tự sắp xếp biểu tượng ngay trong *Cài đặt → Cài đặt chung → CarPlay*.
+- **Chia đôi màn hình mượt mà (Split-Screen):**
+  - Chạy song song 2 ứng dụng trực tiếp cạnh nhau (ví dụ **YouTube + Waze** hoặc **YouTube + Google Maps**) với vạch chia tỉ lệ linh hoạt (`40:60`, `50:50`, `60:40`, `70:30`), đổi nhanh Trái ↔ Phải và chọn app trực tiếp ngay trên màn hình xe.
+  - Gọn gàng 1 thanh công cụ bên trái duy nhất (`App`, chuyển nhanh `1 / 2` màn, nút `Full` khi ở chế độ 1 màn và nút về Home).
+- **Chế độ 1 màn hình Full-Screen Cinema:**
+  - Xem YouTube, phim (TorrPlayer, SenPlayer, IPTV...) hoặc thể thao tràn toàn màn hình (che thanh dock) kèm nút **Trở về** và thanh điều khiển tua/phát dạng rạp chiếu phim tự thu gọn.
+- **Tự phát lại YouTube sau Camera 360° / Camera lùi:**
+  - Khi màn hình xe tạm chuyển sang Camera 360° hoặc Camera lùi rồi quay lại CarPlay, CarAir tự làm mới khung hình và tự động phát tiếp YouTube (hỗ trợ cả `HAMPlayer` và `AVPlayer`), đồng thời chặn tình trạng Apple Music tự nhảy nhạc ngoài ý muốn.
+- **Tối ưu pin & nhiệt độ (`Zero Idle Drain`):**
+  - **Bong bóng tốc độ (Speed Bubble)** mặc định **TẮT** ở cả chế độ 1 màn và 2 màn (có thể bật lại theo nhu cầu trong *Cài đặt → CarAir* và tự đồng bộ theo app bản đồ đang dùng: Waze hoặc Google Maps).
+  - Tự động tắt hẳn ứng dụng bản đồ chạy ngầm (Waze / Google Maps) khi chuyển từ 2 màn về 1 màn, khi về Home hoặc khi ngắt kết nối CarPlay để không hao pin, không nóng máy.
+- **Tối ưu CarPlay không dây (Wireless / AirPlay 2):**
+  - Chặn tình trạng `AVPlayer` bị ép ra màn hình `"Đang kết nối AirPlay"` và gỡ khóa `UIScreen.isCaptured` để video & bản đồ hiển thị trơn tru qua kết nối không dây.
+  - Giữ ứng dụng hoạt động ổn định ngay cả khi iPhone khóa màn hình bỏ trong hộc xe.
+- **Bàn phím cảm ứng trực tiếp trên màn hình xe & Nhật ký chẩn đoán (`CarAir.log`):**
+  - Gõ tìm kiếm YouTube / địa chỉ bản đồ trực tiếp trên màn hình xe không cần cầm điện thoại.
+  - Tự ghi nhật ký đa tiến trình tại `/var/mobile/Library/Logs/CarAir.log` xem trực tiếp trong *Cài đặt → CarAir*.
+
+---
+
+## Cài đặt nhanh qua Sileo
+
+1. Gỡ hoặc tắt **CarBridge** (nếu máy đang cài) để tránh xung đột hook trong `CarPlay.app`.
+2. Mở **Sileo** → mục **Nguồn (Sources)** → thêm repo:
+   ```
+   https://hongson117.github.io/carair/
+   ```
+3. Tìm và cài đặt **CarAir**, sau đó **Respring** lại máy.
+4. Vào **Cài đặt → CarAir** trên iPhone để chọn danh sách ứng dụng muốn hiển thị trên màn hình xe và bản đồ ưa thích (**Waze** hoặc **Google Maps**).
+
+---
+
+## Kiến trúc gói phát hành
+
+| Kiến trúc | Môi trường Jailbreak |
+|---|---|
+| `iphoneos-arm64` | Rootless (Dopamine 2, palera1n Rootless, Serotonin — iOS 15 & iOS 16) |
+| `iphoneos-arm64e` | RootHide (Dopamine-RootHide — iOS 15 & iOS 16) |
+| `iphoneos-arm` | Rootful (palera1n Rootful — iOS 15 & iOS 16) |
