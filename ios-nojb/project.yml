@@ -1,0 +1,31 @@
+name: CarAirNoJB
+options:
+  bundleIdPrefix: vn.carair
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+targets:
+  CarAirNoJB:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: vn.carair.nojb
+        PRODUCT_NAME: CarAir
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/CarAirNoJB.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+    dependencies:
+      - sdk: CarPlay.framework
+      - sdk: MapKit.framework
+      - sdk: WebKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: AVFoundation.framework

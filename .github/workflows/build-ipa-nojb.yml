@@ -1,0 +1,69 @@
+name: Build CarAir NoJB IPA (iOS 16-27 Sideload)
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "ios-nojb/**"
+      - ".github/workflows/build-ipa-nojb.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout CarAir
+        uses: actions/checkout@v4
+
+      - name: Prepare 1024x1024 CarAir 3D AppIcon
+        run: |
+          mkdir -p ios-nojb/Resources/Assets.xcassets/AppIcon.appiconset
+          sips -z 1024 1024 prefs/Resources/HeaderIcon@3x.png --out ios-nojb/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          ls -lh ios-nojb/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate CarAirNoJB.xcodeproj & Build Unsigned iOS IPA
+        run: |
+          cd ios-nojb
+          xcodegen generate
+          xcodebuild \
+            -project CarAirNoJB.xcodeproj \
+            -scheme CarAirNoJB \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/CarAir.app"
+          test -d "$APP_PATH"
+
+          # Ad-hoc embed CarAirNoJB.entitlements so signers (ESign / Feather / Sideloadly) see com.apple.developer.carplay-maps
+          codesign --force --sign - --entitlements Resources/CarAirNoJB.entitlements "$APP_PATH"
+          codesign -d --entitlements - "$APP_PATH" || true
+
+          rm -rf Payload CarAir-NoJB-v1.0.0.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr CarAir-NoJB-v1.0.0.ipa Payload
+          ls -lh CarAir-NoJB-v1.0.0.ipa
+
+      - name: Upload CarAir-NoJB IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarAir-NoJB-IPA
+          path: ios-nojb/CarAir-NoJB-v1.0.0.ipa
+          if-no-files-found: error

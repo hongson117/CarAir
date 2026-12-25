@@ -3,6 +3,9 @@ name: Build CarAir Multi-Arch & Publish Sileo Repo
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - "ios-nojb/**"
+      - ".github/workflows/build-ipa-nojb.yml"
   workflow_dispatch:
 
 permissions:
