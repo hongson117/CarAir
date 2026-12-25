@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-15
+    runs-on: macos-14
 
     steps:
       - name: Checkout CarAir
@@ -25,12 +25,15 @@ jobs:
           sips -z 1024 1024 prefs/Resources/HeaderIcon@3x.png --out ios-nojb/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
           ls -lh ios-nojb/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen (Fast Static Binary)
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip"
+            unzip -q /tmp/xcodegen.zip -d /tmp/xg
+            chmod +x /tmp/xg/xcodegen/bin/xcodegen
+            echo "/tmp/xg/xcodegen/bin" >> "$GITHUB_PATH"
           fi
-          xcodegen --version
+          (command -v xcodegen || echo "/tmp/xg/xcodegen/bin/xcodegen")
 
       - name: Generate CarAirNoJB.xcodeproj & Build Unsigned iOS IPA
         run: |
