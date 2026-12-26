@@ -41,6 +41,7 @@ extern NSString * const kCAPrefsChangedNotification;
 @property (nonatomic, copy, readonly) NSString *lastSingleBundleID;
 @property (nonatomic, copy, readonly) NSString *preferredCinemaBundleID;
 @property (nonatomic, readonly) BOOL autoCinemaFullscreenSingleApp;
+@property (nonatomic, readonly) BOOL youtubeIpadLayoutOnSingleScreen;
 @property (nonatomic, readonly) NSInteger defaultCinemaZoomMode; // 0 = Fit 100%, 1 = Fill 115%, 2 = Ultra 128%, 3 = Portrait
 @property (nonatomic, copy, readonly) NSArray<NSString *> *bridgedBundleIDs;
 @property (nonatomic, readonly) BOOL prefsFileReadableOnDisk;

@@ -20,7 +20,7 @@
     [[CAIPCBridge shared] start];
     [[CACarPlayManager shared] start];
     [[CAHeadUnitServer shared] start];
-        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.5.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d, powerSaver=1).",
+        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.5.1 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d, powerSaver=1, ytIPad=%d).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -28,7 +28,8 @@
               [CAPrefs shared].preferredCinemaBundleID,
               [CAPrefs shared].preferredMapBundleID,
               (long)[CAPrefs shared].bubbleDisplayMode,
-              [CAPrefs shared].onCarKeyboardEnabled);
+              [CAPrefs shared].onCarKeyboardEnabled,
+              [CAPrefs shared].youtubeIpadLayoutOnSingleScreen);
     [CARuntimeDumper registerNotifications];
     [[CADeskSimulatorManager shared] start];
 }
@@ -249,7 +250,7 @@ static void CAInstallPostLockRenderUnblankGuard(void) {
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
         CAInstallPostLockRenderUnblankGuard();
-        CALogInfo(@"BOOT", @"CarAirSB v2.5.0 initialized SpringBoard UIRootSceneWindow host + Full iOS 15-16 Rootless/RootHide/Rootful + Deep Map Freeze & Power Saver.");
+        CALogInfo(@"BOOT", @"CarAirSB v2.5.1 initialized SpringBoard UIRootSceneWindow host + Full iOS 15-16 Rootless/RootHide/Rootful + Deep Map Freeze, Power Saver & YouTube iPad 2-Col.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{

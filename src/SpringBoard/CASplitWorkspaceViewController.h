@@ -56,6 +56,8 @@ typedef NS_ENUM(NSInteger, CAWorkspaceMode) {
 - (void)refreshHostedPresentersAfterScreenReturn;
 - (NSArray<NSString *> *)currentlyVisibleMediaBundleIDs;
 - (void)closeMapOrRightAppFromUserAction;
+- (BOOL)isYouTubeIPadLayoutCurrentlyActive;
+- (void)refreshYouTubeIPadLayoutFromPrefs;
 - (void)teardownAllHostedScenesAndRestore:(BOOL)restore;
 
 @end

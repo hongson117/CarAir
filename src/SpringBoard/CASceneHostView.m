@@ -3,6 +3,24 @@
 #import "CAIPCBridge.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
+#include <notify.h>
+
+static void CASyncYouTubeIPadDarwinState(BOOL active) {
+    static int sYTiPadTok = -1;
+    static int sLastVal = -1;
+    if (sYTiPadTok == -1) {
+        notify_register_check("com.carair.yt.ipad", &sYTiPadTok);
+    }
+    int v = active ? 1 : 0;
+    if (sYTiPadTok != -1 && sLastVal != v) {
+        sLastVal = v;
+        notify_set_state(sYTiPadTok, (uint64_t)v);
+        notify_post("com.carair.yt.ipad");
+        [[CAIPCBridge shared] sendKeyboardCommand:(active ? @"YT_IPAD_MODE|1" : @"YT_IPAD_MODE|0")
+                                       toBundleID:@"com.google.ios.youtube"];
+        CALogInfo(@"SPLIT", @"[YT-IPAD] YouTube 2-column iPad watch layout -> %d", v);
+    }
+}
 
 @interface CASceneHostView ()
 @property (nonatomic, copy, readwrite) NSString *bundleID;
@@ -349,6 +367,19 @@
     [self refreshSceneGeometryForce:YES];
 }
 
+- (void)setIPadTwoColumnMode:(BOOL)iPadTwoColumnMode {
+    BOOL wasActive = _iPadTwoColumnMode;
+    _iPadTwoColumnMode = iPadTwoColumnMode;
+    if (iPadTwoColumnMode) {
+        CASyncYouTubeIPadDarwinState(YES);
+    } else if (wasActive || [self.bundleID isEqualToString:@"com.google.ios.youtube"]) {
+        CASyncYouTubeIPadDarwinState(NO);
+    }
+    if (wasActive != iPadTwoColumnMode) {
+        [self refreshSceneGeometryForce:YES];
+    }
+}
+
 - (void)setCinemaZoomMode:(NSInteger)cinemaZoomMode {
     if (_cinemaZoomMode == cinemaZoomMode) return;
     _cinemaZoomMode = cinemaZoomMode;
@@ -387,6 +418,32 @@
             effScale = b.size.width / logicalW;
             logicalH = MAX(260.0, round(b.size.height / effScale));
         }
+        logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
+        zoomMult = 1.0;
+        targetOrientation = UIInterfaceOrientationPortrait;
+    } else if (self.iPadTwoColumnMode && b.size.width > b.size.height &&
+               [self.bundleID isEqualToString:@"com.google.ios.youtube"]) {
+        // v2.5.1 YouTube iPad 2-Column Watch Layout (Video + Comments left ~65%, Suggested Videos right ~35%):
+        // Uses landscape Regular x Regular logical canvas >= 900pt wide (e.g. 900x738 on VF8, 1007x600 on 16:9)
+        // scaled cleanly to fit paneBounds with zero overflow.
+        CGFloat targetW = (b.size.width < 460.0) ? 900.0 : 960.0;
+        CGFloat aspect = b.size.width / MAX(b.size.height, 1.0);
+        CGFloat logicalW = targetW;
+        CGFloat logicalH = round(logicalW / MAX(aspect, 0.5));
+        if (logicalH < 600.0) {
+            logicalH = 600.0;
+            logicalW = round(logicalH * aspect);
+        }
+        if (logicalW > 1120.0) {
+            logicalW = 1120.0;
+            logicalH = round(logicalW / MAX(aspect, 0.5));
+        }
+        if (logicalH > 780.0) {
+            logicalH = 780.0;
+            logicalW = round(logicalH * aspect);
+        }
+        effScale = MIN(b.size.width / logicalW, b.size.height / logicalH);
+        if (effScale < 0.20) effScale = 0.20;
         logicalFrame = CGRectMake(0, 0, logicalW, logicalH);
         zoomMult = 1.0;
         targetOrientation = UIInterfaceOrientationPortrait;
@@ -435,14 +492,16 @@
     self.presentationView.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
     self.presentationView.transform = CGAffineTransformMakeScale(effScale * zoomMult, effScale * zoomMult);
 
-    BOOL cinemaStateChanged = (self.lastAppliedZoomMode != (self.cinemaLandscapeFullscreen ? (100 + self.cinemaZoomMode) : -1));
+    NSInteger curModeKey = self.cinemaLandscapeFullscreen ? (100 + self.cinemaZoomMode)
+        : (self.iPadTwoColumnMode ? 200 : -1);
+    BOOL cinemaStateChanged = (self.lastAppliedZoomMode != curModeKey);
     BOOL orientChanged = (self.lastAppliedOrientation != targetOrientation);
     if (!force && !orientChanged && !cinemaStateChanged && CGRectEqualToRect(self.lastAppliedLogicalFrame, logicalFrame)) {
         return;
     }
     self.lastAppliedLogicalFrame = logicalFrame;
     self.lastAppliedOrientation = targetOrientation;
-    self.lastAppliedZoomMode = self.cinemaLandscapeFullscreen ? (100 + self.cinemaZoomMode) : -1;
+    self.lastAppliedZoomMode = curModeKey;
 
     FBSDisplayConfiguration *disp = self.targetDisplayConfiguration
         ?: [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
@@ -474,6 +533,11 @@
 
 - (void)teardownHostedSceneAndRestore:(BOOL)restore {
     self.loadGeneration++;
+    BOOL wasYouTubeIPad = (_iPadTwoColumnMode || [self.bundleID isEqualToString:@"com.google.ios.youtube"]);
+    _iPadTwoColumnMode = NO;
+    if (wasYouTubeIPad) {
+        CASyncYouTubeIPadDarwinState(NO);
+    }
     if (self.presentationView) {
         [self.presentationView removeFromSuperview];
         self.presentationView = nil;

@@ -441,6 +441,10 @@
     }
     self.cinemaFullscreenActive = active;
     self.leftPane.cinemaLandscapeFullscreen = active;
+    self.leftPane.iPadTwoColumnMode = (!active &&
+                                       self.mode == CAWorkspaceModeSingleApp &&
+                                       [CAPrefs shared].youtubeIpadLayoutOnSingleScreen &&
+                                       [self.activeSingleBundleID isEqualToString:@"com.google.ios.youtube"]);
     self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
 
     self.cinemaControlBar.hidden = !active;
@@ -687,6 +691,8 @@
     self.mode = CAWorkspaceModeHomeGrid;
     self.cinemaFullscreenActive = NO;
     self.leftPane.cinemaLandscapeFullscreen = NO;
+    self.leftPane.iPadTwoColumnMode = NO;
+    self.rightPane.iPadTwoColumnMode = NO;
     self.cinemaControlBar.hidden = YES;
     self.enterCinemaPillButton.hidden = YES;
     self.homeGridContainer.hidden = NO;
@@ -739,6 +745,10 @@
     [[CAPrefs shared] saveLastWorkspaceMode:1 singleBundleID:bundleID];
     self.cinemaFullscreenActive = wantCinema;
     self.leftPane.cinemaLandscapeFullscreen = wantCinema;
+    self.leftPane.iPadTwoColumnMode = (!wantCinema &&
+                                       [CAPrefs shared].youtubeIpadLayoutOnSingleScreen &&
+                                       [bundleID isEqualToString:@"com.google.ios.youtube"]);
+    self.rightPane.iPadTwoColumnMode = NO;
     self.leftPane.cinemaZoomMode = self.cinemaZoomMode;
 
     self.homeGridContainer.hidden = YES;
@@ -812,6 +822,8 @@
     [self dismissInlinePicker];
     self.cinemaFullscreenActive = NO;
     self.leftPane.cinemaLandscapeFullscreen = NO;
+    self.leftPane.iPadTwoColumnMode = NO;
+    self.rightPane.iPadTwoColumnMode = NO;
     self.cinemaControlBar.hidden = YES;
     self.enterCinemaPillButton.hidden = YES;
     self.leftBundleID = lBid;
@@ -1443,6 +1455,19 @@
         [self.pickerBackdrop removeFromSuperview];
         self.pickerBackdrop = nil;
     }
+}
+
+- (BOOL)isYouTubeIPadLayoutCurrentlyActive {
+    return (self.mode == CAWorkspaceModeSingleApp && self.leftPane && self.leftPane.iPadTwoColumnMode);
+}
+
+- (void)refreshYouTubeIPadLayoutFromPrefs {
+    BOOL wantIPad = (self.mode == CAWorkspaceModeSingleApp &&
+                     !self.cinemaFullscreenActive &&
+                     [CAPrefs shared].youtubeIpadLayoutOnSingleScreen &&
+                     [self.activeSingleBundleID isEqualToString:@"com.google.ios.youtube"]);
+    self.leftPane.iPadTwoColumnMode = wantIPad;
+    self.rightPane.iPadTwoColumnMode = NO;
 }
 
 - (void)teardownAllHostedScenesAndRestore:(BOOL)restore {

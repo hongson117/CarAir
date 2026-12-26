@@ -1022,7 +1022,7 @@ static void CAStartCarPlayAppUDPListener(void) {
                         CAUpdateDockSplitButtonHighlight();
                     });
                 } else if ([msg isEqualToString:@"SB_QUERY_ATTACH"]) {
-                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.0|%d", getpid()]);
+                    CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.1|%d", getpid()]);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (gCurrentDashboard) {
                             CASendDashboardAttach(gCurrentDashboard, @"SBQuery");
@@ -1698,7 +1698,7 @@ transitionControlType:(NSUInteger)ctrlType {
         Class leafDsCls  = objc_getClass("DBLeafIconDataSource") ?: objc_getClass("CARLeafIconDataSource");
         Class focusCls   = objc_getClass("DBFocusController") ?: objc_getClass("CARFocusController");
 
-        CALogInfo(@"BOOT", @"CarAirCarPlay v2.5.0 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu, dashCls=%@, rootVC=%@, homeVC=%@)!",
+        CALogInfo(@"BOOT", @"CarAirCarPlay v2.5.1 loaded inside com.apple.CarPlayApp (pid=%d, bridgedApps=%lu, dashCls=%@, rootVC=%@, homeVC=%@)!",
                   getpid(), (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
                   dashCls ? NSStringFromClass(dashCls) : @"nil",
                   rootVCCls ? NSStringFromClass(rootVCCls) : @"nil",
@@ -1715,9 +1715,9 @@ transitionControlType:(NSUInteger)ctrlType {
               DBLeafIconDataSource = leafDsCls,
               DBFocusController = focusCls);
 
-        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.0|%d", getpid()]);
+        CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.1|%d", getpid()]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.0|%d", getpid()]);
+            CASendToSpringBoard([NSString stringWithFormat:@"CP_VER|2.5.1|%d", getpid()]);
             CAReconcileCarPlayApplicationLibrary(nil);
             DBDashboard *d = CAResolveActiveDashboard();
             if (d) {

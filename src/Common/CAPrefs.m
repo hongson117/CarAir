@@ -38,6 +38,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 @property (nonatomic, copy, readwrite) NSString *lastSingleBundleID;
 @property (nonatomic, copy, readwrite) NSString *preferredCinemaBundleID;
 @property (nonatomic, readwrite) BOOL autoCinemaFullscreenSingleApp;
+@property (nonatomic, readwrite) BOOL youtubeIpadLayoutOnSingleScreen;
 @property (nonatomic, readwrite) NSInteger defaultCinemaZoomMode;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *bridgedBundleIDs;
 @property (nonatomic, readwrite) BOOL prefsFileReadableOnDisk;
@@ -323,6 +324,9 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
 
     NSNumber *autoCin = dict[@"autoCinemaFullscreenSingleApp"];
     self.autoCinemaFullscreenSingleApp = (autoCin != nil) ? autoCin.boolValue : NO;
+
+    NSNumber *ytIpad = dict[@"youtubeIpadLayoutOnSingleScreen"];
+    self.youtubeIpadLayoutOnSingleScreen = (ytIpad != nil) ? ytIpad.boolValue : YES;
 
     NSNumber *cinZoom = dict[@"defaultCinemaZoomMode"];
     NSInteger zm = (cinZoom != nil) ? cinZoom.integerValue : 0;

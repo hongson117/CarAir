@@ -107,6 +107,18 @@
 			<key>label</key>
 			<string>Tự bung Full đè thanh công cụ ngay khi mở 1 màn</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.carair.prefs</string>
+			<key>key</key>
+			<string>youtubeIpadLayoutOnSingleScreen</string>
+			<key>label</key>
+			<string>YouTube 2 cột kiểu iPad khi chạy 1 màn thu nhỏ</string>
+		</dict>
 
 		<dict>
 			<key>cell</key>

@@ -308,7 +308,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.5.0";
+    NSString * const kExpectedVer = @"2.5.1";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -728,6 +728,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         }
     }
     [self syncCarRootWindowVisibility];
+    if (self.carWorkspace) {
+        [self.carWorkspace refreshYouTubeIPadLayoutFromPrefs];
+    }
     if (self.carWazeBubble && !self.carWazeBubble.hidden) {
         [self.carWazeBubble refreshAppearanceAndPositionInSuperviewAnimated:NO];
     }

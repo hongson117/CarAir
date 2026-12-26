@@ -21,6 +21,72 @@
 static BOOL gIsBridgedClient = YES;
 static BOOL gIsNavigationApp = NO;
 static BOOL gIsWazeApp = NO;
+static BOOL gIsYouTubeApp = NO;
+
+static BOOL CAIsYouTubeIPadLayoutActiveNow(void) {
+    if (!gIsYouTubeApp || !gIsBridgedClient || ![CAPrefs shared].enabled) return NO;
+    static int sYTiPadTok = -1;
+    if (sYTiPadTok == -1) {
+        notify_register_check("com.carair.yt.ipad", &sYTiPadTok);
+    }
+    uint64_t val = 0;
+    if (sYTiPadTok != -1) {
+        notify_get_state(sYTiPadTok, &val);
+    }
+    return (val == 1);
+}
+
+static UITraitCollection *CAYouTubeIPadTraitOverride(UITraitCollection *orig) {
+    if (!orig) return orig;
+    if (orig.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
+        orig.horizontalSizeClass == UIUserInterfaceSizeClassRegular &&
+        orig.verticalSizeClass == UIUserInterfaceSizeClassRegular) {
+        return orig;
+    }
+    static UITraitCollection *sPadTraits = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sPadTraits = [UITraitCollection traitCollectionWithTraitsFromCollections:@[
+            [UITraitCollection traitCollectionWithUserInterfaceIdiom:UIUserInterfaceIdiomPad],
+            [UITraitCollection traitCollectionWithHorizontalSizeClass:UIUserInterfaceSizeClassRegular],
+            [UITraitCollection traitCollectionWithVerticalSizeClass:UIUserInterfaceSizeClassRegular]
+        ]];
+    });
+    return [UITraitCollection traitCollectionWithTraitsFromCollections:@[orig, sPadTraits]];
+}
+
+static void CARecursiveNotifyTraitChange(UIViewController *vc) {
+    if (!vc) return;
+    @try {
+        [vc traitCollectionDidChange:nil];
+        if (vc.isViewLoaded && vc.view) {
+            [vc.view traitCollectionDidChange:nil];
+            [vc.view setNeedsLayout];
+        }
+    } @catch (__unused NSException *e) {}
+    for (UIViewController *child in [vc.childViewControllers copy]) {
+        CARecursiveNotifyTraitChange(child);
+    }
+    if (vc.presentedViewController && vc.presentedViewController.presentingViewController == vc) {
+        CARecursiveNotifyTraitChange(vc.presentedViewController);
+    }
+}
+
+static NSArray<UIWindow *> *CAAllAppWindows(void);
+
+static void CARefreshYouTubeIPadLayoutOnMain(void) {
+    if (!gIsYouTubeApp) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (UIWindow *w in CAAllAppWindows()) {
+            @try {
+                [w traitCollectionDidChange:nil];
+                CARecursiveNotifyTraitChange(w.rootViewController);
+                [w setNeedsLayout];
+                [w layoutIfNeeded];
+            } @catch (__unused NSException *e) {}
+        }
+    });
+}
 
 static int gClientUDPSock = -1;
 static struct sockaddr_in gSBAddr;
@@ -884,6 +950,12 @@ static void CAStartClientMediaTelemetryTimerIfNeeded(NSString *bundleID) {
 }
 
 static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundleID) {
+    if ([pkt hasPrefix:@"YT_IPAD_MODE|"]) {
+        if (gIsYouTubeApp) {
+            CARefreshYouTubeIPadLayoutOnMain();
+        }
+        return;
+    }
     if ([pkt hasPrefix:@"CARAIR_HOSTED|"]) {
         BOOL hosted = [[pkt substringFromIndex:14] boolValue];
         gClientActivelyHostedInCarAir = hosted;
@@ -1975,6 +2047,63 @@ static void CAInstallWazeModCompatibleHooks(void) {
     return %orig;
 }
 
+- (UITraitCollection *)traitCollection {
+    UITraitCollection *orig = %orig;
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return CAYouTubeIPadTraitOverride(orig);
+    }
+    return orig;
+}
+
+%end
+
+#pragma mark - YouTube 2-Column iPad Watch Layout (1-Screen Non-Full CarPlay Only)
+
+%hook UIDevice
+
+- (UIUserInterfaceIdiom)userInterfaceIdiom {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return UIUserInterfaceIdiomPad;
+    }
+    return %orig;
+}
+
+%end
+
+%hook UIWindow
+
+- (UITraitCollection *)traitCollection {
+    UITraitCollection *orig = %orig;
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return CAYouTubeIPadTraitOverride(orig);
+    }
+    return orig;
+}
+
+%end
+
+%hook UIView
+
+- (UITraitCollection *)traitCollection {
+    UITraitCollection *orig = %orig;
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return CAYouTubeIPadTraitOverride(orig);
+    }
+    return orig;
+}
+
+%end
+
+%hook UIViewController
+
+- (UITraitCollection *)traitCollection {
+    UITraitCollection *orig = %orig;
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return CAYouTubeIPadTraitOverride(orig);
+    }
+    return orig;
+}
+
 %end
 
 #pragma mark - Universal Navigation GPS Speed Hook (Google Maps + Waze) & 24 FPS / 0%-GPU Map Limiter
@@ -2509,16 +2638,24 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsBridgedClient = YES;
         gIsNavigationApp = CAIsNavigationBundleID(bundleID);
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
+        gIsYouTubeApp = [bundleID isEqualToString:@"com.google.ios.youtube"];
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
         if (prefs.prefsFileReadableOnDisk) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.0 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=1, powerSaver=1)",
-                      bundleID, gIsNavigationApp, gIsWazeApp);
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.1 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, diskPrefsReadable=1, powerSaver=1)",
+                      bundleID, gIsNavigationApp, gIsWazeApp, gIsYouTubeApp);
             CAStartClientKeyboardBridge(bundleID);
         }
 
         %init(BridgedClientHooks);
         CASyncPrefsOverUDPAsync(bundleID);
+
+        if (gIsYouTubeApp) {
+            static int sYTiPadListenTok = 0;
+            notify_register_dispatch("com.carair.yt.ipad", &sYTiPadListenTok, dispatch_get_main_queue(), ^(__unused int tok) {
+                CARefreshYouTubeIPadLayoutOnMain();
+            });
+        }
 
         if (gIsNavigationApp) {
             static int sNavCPTok = 0;
