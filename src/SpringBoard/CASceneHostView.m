@@ -38,6 +38,7 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
 @property (nonatomic, assign) NSUInteger loadGeneration;
 @property (nonatomic, assign) NSUInteger crashRecoveryCount;
 @property (nonatomic, assign) NSTimeInterval firstCrashRecoveryAt;
+- (void)detachPresenterAndSceneRestore:(BOOL)restore resetIPadMode:(BOOL)resetIPad;
 @end
 
 @implementation CASceneHostView
@@ -135,7 +136,7 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
 
 - (void)showClosedPlaceholderForBundleID:(NSString *)bundleID {
     NSString *bid = bundleID ?: self.bundleID;
-    [self teardownHostedSceneAndRestore:NO];
+    [self detachPresenterAndSceneRestore:NO resetIPadMode:NO];
     self.bundleID = bid;
     [self.spinner stopAnimating];
     NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:bid];
@@ -195,10 +196,17 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
         self.firstCrashRecoveryAt = 0;
     }
 
-    [self teardownHostedSceneAndRestore:YES];
+    [self detachPresenterAndSceneRestore:YES resetIPadMode:NO];
     self.bundleID = bundleID;
     self.loadGeneration++;
     NSUInteger gen = self.loadGeneration;
+
+    if (self.iPadTwoColumnMode && [bundleID isEqualToString:@"com.google.ios.youtube"]) {
+        CASyncYouTubeIPadDarwinState(YES);
+    } else if (![bundleID isEqualToString:@"com.google.ios.youtube"] && self.iPadTwoColumnMode) {
+        _iPadTwoColumnMode = NO;
+        CASyncYouTubeIPadDarwinState(NO);
+    }
 
     NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:bundleID];
     self.iconView.image = [[CAAppLauncher shared] iconForBundleID:bundleID];
@@ -294,8 +302,8 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
         }
     }];
 
-    CALogInfo(@"SCENE", @"Attached presenter %@ to scene %@ (paneBounds=%@, logical=%@)",
-              presID, scene.identifier, NSStringFromCGRect(self.bounds), NSStringFromCGRect(self.lastAppliedLogicalFrame));
+    CALogInfo(@"SCENE", @"Attached presenter %@ to scene %@ (paneBounds=%@, logical=%@, iPadTwoCol=%d)",
+              presID, scene.identifier, NSStringFromCGRect(self.bounds), NSStringFromCGRect(self.lastAppliedLogicalFrame), self.iPadTwoColumnMode);
 }
 
 #pragma mark - FBSceneObserver Auto-Recovery (EthanArbuckle/carplay-cast & SplitCarPlay Inspired)
@@ -312,7 +320,7 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
             self.firstCrashRecoveryAt = now;
         }
 
-        [self teardownHostedSceneAndRestore:NO];
+        [self detachPresenterAndSceneRestore:NO resetIPadMode:NO];
         self.bundleID = deadBid;
         NSString *appName = [[CAAppLauncher shared] displayNameForBundleID:deadBid];
         BOOL userClosed = [[CAAppLauncher shared] wasAppRecentlyClosedByUser:deadBid];
@@ -531,12 +539,14 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
     }
 }
 
-- (void)teardownHostedSceneAndRestore:(BOOL)restore {
+- (void)detachPresenterAndSceneRestore:(BOOL)restore resetIPadMode:(BOOL)resetIPad {
     self.loadGeneration++;
-    BOOL wasYouTubeIPad = (_iPadTwoColumnMode || [self.bundleID isEqualToString:@"com.google.ios.youtube"]);
-    _iPadTwoColumnMode = NO;
-    if (wasYouTubeIPad) {
-        CASyncYouTubeIPadDarwinState(NO);
+    if (resetIPad) {
+        BOOL wasYouTubeIPad = (_iPadTwoColumnMode || [self.bundleID isEqualToString:@"com.google.ios.youtube"]);
+        _iPadTwoColumnMode = NO;
+        if (wasYouTubeIPad) {
+            CASyncYouTubeIPadDarwinState(NO);
+        }
     }
     if (self.presentationView) {
         [self.presentationView removeFromSuperview];
@@ -559,6 +569,10 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
     }
     self.lastAppliedLogicalFrame = CGRectZero;
     self.bundleID = nil;
+}
+
+- (void)teardownHostedSceneAndRestore:(BOOL)restore {
+    [self detachPresenterAndSceneRestore:restore resetIPadMode:YES];
 }
 
 @end

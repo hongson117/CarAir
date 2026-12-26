@@ -2070,6 +2070,52 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 %end
 
+// Keep iPhone status bar & keyboard asset idiom intact while YouTube uses Pad idiom on iPhone (YTLite/YouTube-Reborn safe pattern)
+%hook UIStatusBarStyleAttributes
+
+- (long long)idiom {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return 0;
+    }
+    return %orig;
+}
+
+%end
+
+%hook UIKBTree
+
+- (long long)nativeIdiom {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return 0;
+    }
+    return %orig;
+}
+
+%end
+
+%hook UIKBRenderer
+
+- (long long)assetIdiom {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return 0;
+    }
+    return %orig;
+}
+
+%end
+
+%hook UITraitCollection
+
++ (UITraitCollection *)currentTraitCollection {
+    UITraitCollection *orig = %orig;
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return CAYouTubeIPadTraitOverride(orig);
+    }
+    return orig;
+}
+
+%end
+
 %hook UIWindow
 
 - (UITraitCollection *)traitCollection {
@@ -2102,6 +2148,15 @@ static void CAInstallWazeModCompatibleHooks(void) {
         return CAYouTubeIPadTraitOverride(orig);
     }
     return orig;
+}
+
+- (void)willTransitionToTraitCollection:(UITraitCollection *)newCollection
+              withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    if (CAIsYouTubeIPadLayoutActiveNow() && newCollection) {
+        %orig(CAYouTubeIPadTraitOverride(newCollection), coordinator);
+        return;
+    }
+    %orig;
 }
 
 %end
@@ -2642,9 +2697,12 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
         if (prefs.prefsFileReadableOnDisk) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.1 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, diskPrefsReadable=1, powerSaver=1)",
-                      bundleID, gIsNavigationApp, gIsWazeApp, gIsYouTubeApp);
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.2 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, ytIPadBoot=%d, diskPrefsReadable=1, powerSaver=1)",
+                      bundleID, gIsNavigationApp, gIsWazeApp, gIsYouTubeApp, CAIsYouTubeIPadLayoutActiveNow());
             CAStartClientKeyboardBridge(bundleID);
+        } else if (gIsYouTubeApp) {
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.2 loaded in com.google.ios.youtube (ytIPadBoot=%d)",
+                      CAIsYouTubeIPadLayoutActiveNow());
         }
 
         %init(BridgedClientHooks);

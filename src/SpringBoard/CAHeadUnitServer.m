@@ -964,7 +964,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             bubVis = NO;
         }
         statusDict = @{
-            @"version" : @"2.5.1",
+            @"version" : @"2.5.2",
         @"youtubeIpadMode" : @(ws ? [ws isYouTubeIPadLayoutCurrentlyActive] : NO),
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
