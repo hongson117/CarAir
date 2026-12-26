@@ -138,6 +138,8 @@ static NSArray<UIWindow *> *CAAllAppWindows(void);
 static void CARefreshYouTubeIPadLayoutOnMain(void) {
     if (!gIsYouTubeApp) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:UIDeviceOrientationDidChangeNotification
+                                                            object:[UIDevice currentDevice]];
         for (UIWindow *w in CAAllAppWindows()) {
             @try {
                 [w traitCollectionDidChange:nil];
@@ -1025,17 +1027,35 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
             UIApplication *app = [UIApplication sharedApplication];
             id<UIApplicationDelegate> del = app.delegate;
             BOOL handled = NO;
-            if (del && [del respondsToSelector:@selector(application:openURL:options:)]) {
+
+            // Path 1: Universal Link NSUserActivity (scene:continueUserActivity: + application:continueUserActivity:)
+            if ([url.scheme hasPrefix:@"http"]) {
+                NSUserActivity *ua = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
+                ua.webpageURL = url;
+                for (UIScene *sc in app.connectedScenes) {
+                    if ([sc isKindOfClass:[UIWindowScene class]] && sc.delegate &&
+                        [sc.delegate respondsToSelector:@selector(scene:continueUserActivity:)]) {
+                        @try {
+                            [sc.delegate scene:sc continueUserActivity:ua];
+                            handled = YES;
+                            break;
+                        } @catch (__unused NSException *e) {}
+                    }
+                }
+                if (!handled && del && [del respondsToSelector:@selector(application:continueUserActivity:restorationHandler:)]) {
+                    @try {
+                        handled = [del application:app continueUserActivity:ua restorationHandler:^(__unused NSArray<id<UIUserActivityRestoring>> *restorableObjects) {}];
+                    } @catch (__unused NSException *e) {}
+                }
+            }
+
+            // Path 2: Custom URL scheme (youtube://watch?v=...)
+            if (!handled && del && [del respondsToSelector:@selector(application:openURL:options:)]) {
                 @try {
                     handled = [del application:app openURL:url options:@{}];
                 } @catch (__unused NSException *e) {}
             }
-            if (!handled) {
-                @try {
-                    [app openURL:url options:@{} completionHandler:nil];
-                } @catch (__unused NSException *e) {}
-            }
-            CALogInfo(@"CLIENT", @"[YT-IPAD] Dispatched YT_OPEN_URL=%@ (delegateHandled=%d)", urlStr, handled);
+            CALogInfo(@"CLIENT", @"[YT-IPAD] Dispatched YT_OPEN_URL=%@ (handled=%d)", urlStr, handled);
         }
         return;
     }
@@ -2802,11 +2822,11 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
         if (prefs.prefsFileReadableOnDisk) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.3 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, ytIPadBoot=%d, diskPrefsReadable=1, powerSaver=1)",
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.4 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, ytIPadBoot=%d, diskPrefsReadable=1, powerSaver=1)",
                       bundleID, gIsNavigationApp, gIsWazeApp, gIsYouTubeApp, CAIsYouTubeIPadLayoutActiveNow());
             CAStartClientKeyboardBridge(bundleID);
         } else if (gIsYouTubeApp) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.3 loaded in com.google.ios.youtube (ytIPadBoot=%d)",
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.4 loaded in com.google.ios.youtube (ytIPadBoot=%d)",
                       CAIsYouTubeIPadLayoutActiveNow());
         }
 

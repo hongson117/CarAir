@@ -935,7 +935,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             }
         } else if ([act isEqualToString:@"yt_watch"] && params[@"v"].length) {
             NSString *vid = params[@"v"];
-            NSString *urlCmd = [NSString stringWithFormat:@"YT_OPEN_URL|youtube://www.youtube.com/watch?v=%@", vid];
+            NSString *urlCmd = [NSString stringWithFormat:@"YT_OPEN_URL|https://www.youtube.com/watch?v=%@", vid];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[CAIPCBridge shared] sendKeyboardCommand:urlCmd toBundleID:@"com.google.ios.youtube"];
             });
@@ -970,7 +970,7 @@ static NSDictionary<NSString *, NSString *> *CAParseQueryParams(NSString *query)
             bubVis = NO;
         }
         statusDict = @{
-            @"version" : @"2.5.3",
+            @"version" : @"2.5.4",
         @"youtubeIpadMode" : @(ws ? [ws isYouTubeIPadLayoutCurrentlyActive] : NO),
             @"springBoardPid" : @(getpid()),
             @"carPlayAppPid" : @(cpPid),
