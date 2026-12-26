@@ -160,7 +160,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.8";
+    NSString * const kExpectedVer = @"2.4.9";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];

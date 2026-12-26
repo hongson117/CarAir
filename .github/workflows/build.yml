@@ -74,6 +74,15 @@ jobs:
           CARAIR_REPO_URL: "https://hongson117.github.io/carair"
         run: |
           python3 scripts/build_sileo_repo.py dist_debs prefs/Resources repo_dist
+          # Preserve previous release .deb files from existing sileo-repo so cached Sileo clients never hit 404
+          git fetch origin sileo-repo --depth=1 || true
+          if git rev-parse --verify origin/sileo-repo >/dev/null 2>&1; then
+            mkdir -p prev_repo
+            git archive origin/sileo-repo debs 2>/dev/null | tar -x -C prev_repo 2>/dev/null || true
+            if [ -d prev_repo/debs ]; then
+              cp -n prev_repo/debs/*.deb repo_dist/debs/ 2>/dev/null || true
+            fi
+          fi
           ls -lh repo_dist/ repo_dist/debs/
           cat repo_dist/Release
 

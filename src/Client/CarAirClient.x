@@ -285,7 +285,12 @@ static NSString *gLastLoggedAudioSig = nil;
 
 static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
                                             AVAudioSessionCategoryOptions *optsInOut) {
-    if (!gIsBridgedClient || ![CAPrefs shared].enabled || ![CAPrefs shared].audioMixEnabled) return;
+    // CRITICAL iOS Audio / CarPlay Rule (Apple mediaserverd + MediaRemote):
+    // Only NAVIGATION apps (Waze, Google Maps, VietMap...) should add MixWithOthers + DuckOthers!
+    // Media apps (YouTube, TorrPlayer, Aces, Spotify...) MUST keep exclusive AVAudioSessionCategoryPlayback
+    // (WITHOUT MixWithOthers) so iOS grants them primary Now-Playing ownership — enabling steering-wheel
+    // Next Track / Previous Track / Play-Pause buttons & CarPlay Now Playing identically to stock iOS!
+    if (!gIsNavigationApp || !gIsBridgedClient || ![CAPrefs shared].enabled || ![CAPrefs shared].audioMixEnabled) return;
     if (!categoryInOut || !*categoryInOut || !optsInOut) return;
 
     NSString *origCat = *categoryInOut;
@@ -301,8 +306,8 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
         [cat isEqualToString:AVAudioSessionCategoryAmbient] ||
         [cat isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
         *optsInOut |= AVAudioSessionCategoryOptionMixWithOthers;
-        if (gIsNavigationApp && ([cat isEqualToString:AVAudioSessionCategoryPlayback] ||
-                                 [cat isEqualToString:AVAudioSessionCategoryPlayAndRecord])) {
+        if ([cat isEqualToString:AVAudioSessionCategoryPlayback] ||
+            [cat isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
             *optsInOut |= AVAudioSessionCategoryOptionDuckOthers;
         }
     }
@@ -311,7 +316,7 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
                      origCat, (unsigned long)origOpts, *categoryInOut, (unsigned long)*optsInOut];
     if (![sig isEqualToString:gLastLoggedAudioSig]) {
         gLastLoggedAudioSig = [sig copy];
-        CALogInfo(@"AUDIO", @"Adjusted AVAudioSession (%@): %@", gIsNavigationApp ? @"Nav+Duck" : @"Media+Mix", sig);
+        CALogInfo(@"AUDIO", @"Adjusted AVAudioSession (Nav+Mix+Duck): %@", sig);
     }
 }
 
@@ -2323,7 +2328,7 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.4.8 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1, ios15KB=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.9 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1, ios15KB=1, nativeNowPlaying=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);
