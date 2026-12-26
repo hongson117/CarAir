@@ -1,0 +1,55 @@
+{
+  "minVersion": "0.4",
+  "class": "DepictionTabView",
+  "tintColor": "#1EC988",
+  "tabs": [
+    {
+      "tabname": "Chi tiết",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "CarAir v2.5.4 — Cầu nối CarPlay & Bong bóng Waze Mod",
+          "useBoldText": true
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**CarAir** đưa mọi ứng dụng iOS & TrollStore (**YouTube, Waze Mod, Google Maps, Safari, Zalo, IPTV...**) lên màn hình CarPlay với giao diện cảm ứng đầy đủ, kèm tính năng **Chia đôi màn hình (Split-Screen)** và **Bong bóng nổi tốc độ & cảnh báo Waze Mod**.\n\n### Tính năng nổi bật\n- **Tương thích hoàn hảo Wired & Wireless CarPlay (AirPlay 2 / Carlinkit / Ottocast):** Chặn tự chuyển màn đen AirPlay khi xem YouTube/video, giữ ứng dụng sống khi khóa màn hình bỏ túi quần, tự khôi phục Chia đôi màn hình khi Wi-Fi rớt tạm thời.\n- **Cầu nối CarPlay toàn diện:** Mở giao diện cảm ứng đầy đủ thay vì giao diện CarPlay bị giới hạn.\n- **Chia đôi màn hình song song:** Chạy mượt **YouTube + Waze Mod** cùng lúc (`40:60`, `50:50`, `60:40`, `70:30`), đảo chiều `⇄` 1 chạm.\n- **Bong bóng nổi Waze Mod:** Hiển thị tốc độ `km/h`, biển giới hạn tốc độ đỏ `(50)/(60)`, mũi tên rẽ và cảnh báo camera nổi trên mọi màn hình (kể cả khi xem toàn màn YouTube). Chạm đúp để đổi **Ngang ↔ Dọc (trên thanh Dock)**.\n- **Trộn âm thanh & Giữ chạy ngầm:** Tự động hạ nhỏ nhạc YouTube khi Waze Mod đọc giọng cảnh báo tiếng Việt, giữ sáng/chạy khi khoá màn iPhone.\n- **Giả lập CarPlay 16:9 ngay trên iPhone:** Test đầy đủ trước khi ra xe.\n- **Hỗ trợ tự động 3 chuẩn Jailbreak:** Dopamine-RootHide (`arm64e`), Dopamine 2 / palera1n Rootless (`arm64`) và Rootful (`arm`)."
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Phiên bản",
+          "text": "2.5.4"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Hỗ trợ iOS",
+          "text": "iOS 15.0 – 16.7.x"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Chuẩn Jailbreak",
+          "text": "RootHide • Rootless • Rootful"
+        }
+      ]
+    },
+    {
+      "tabname": "Nhật ký bản mới",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "Phiên bản 2.5.4",
+          "useBoldText": true
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- **Khôi phục trọn vẹn nút qua bài trên vô-lăng (`v2.4.9`):** Không còn gắn `MixWithOthers` lên các ứng dụng phát media (YouTube, TorrPlayer, Aces, Safari...) để giữ nguyên quyền **Now Playing** chính chủ của iOS — nhờ đó nút qua bài / lùi bài / dừng phát trên vô-lăng hoạt động y hệt bản gốc, trong khi Waze/Bản đồ vẫn giữ `MixWithOthers + DuckOthers` để đọc cảnh báo tiếng Việt đè êm lên nhạc mà không làm ngắt YouTube.\n- **Sửa bàn phím tìm kiếm YouTube trên iOS 15 (`v2.4.8`):** Nâng trạng thái `Inactive → Active`, tự cấp `keyWindow`, hook trực tiếp `becomeFirstResponder`, bóc `_UIFieldEditor` → `UITextField`/`UISearchBar` cho nút `Tìm ↵`, và tự quét focus khi mở tay nút `⌨ Phím`.\n- **Sửa triệt để crash vòng lặp `CarPlay.app` trên iOS 15 (`v2.4.7`):** Lọc app đã cài thật qua `FBSApplicationLibraryConfiguration` và `LSApplicationWorkspace`, loại bỏ hoàn toàn `EXC_BREAKPOINT` khi mở CarPlay.\n- **Hỗ trợ trọn vẹn iOS 15 & Dopamine 2 Rootless (`v2.4.6`):** Phụ thuộc `ellekit | mobilesubstrate`, sửa đường dẫn `CarAirPrefs.plist` và ánh xạ động toàn bộ class CarPlay iOS 15 (`CAR*`) song song iOS 16 (`DB*`)."
+        }
+      ]
+    }
+  ]
+}

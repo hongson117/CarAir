@@ -1,0 +1,24 @@
+Origin: CarAir Official Repo
+Label: CarAir
+Suite: stable
+Version: 1.0
+Codename: ios
+Architectures: iphoneos-arm iphoneos-arm64 iphoneos-arm64e
+Components: main
+Date: Sat, 26 Dec 2026 13:28:58 +0000
+Description: Kho cài đặt chính thức CarAir — Cầu nối ứng dụng, Chia đôi CarPlay & Bong bóng Waze Mod cho iOS 15-16 (RootHide / Rootless / Rootful)
+MD5Sum:
+ d795718d972f50fbd5bbebfa637219a3             2760 Packages
+ 9ac2c19628aee19e8f92af5b5fc79362              853 Packages.gz
+ 4bd47e82a982aa99b6b7a201ded4a71a             1087 Packages.bz2
+ 2b923daa168cda7853e568bc0c92fd92              896 Packages.xz
+SHA1:
+ 43190cb7413c70ff2e5eb3d0c3de2f491a3fbcb3             2760 Packages
+ 3543c7113d6f43ac8246b873f96a2ff46629255b              853 Packages.gz
+ c471ee4948c3cf36ca63b86b1b0040a4b5bd2a26             1087 Packages.bz2
+ 9e94a21f654422a1526b9f5373d8294e0f1c086d              896 Packages.xz
+SHA256:
+ eb585dc4362fc71df92fec44b042b0d2b263f4d496f21f06de8e74d98ec69ca7             2760 Packages
+ d28cf2043a6afcce9445bfd6bb5c4df000720d361fd64e44dced76aa70c374db              853 Packages.gz
+ b0fa8df26f82bdd168320a6c8ccacf87594f71bb968eea823db439881b75e0dd             1087 Packages.bz2
+ c50aa5789de1718d6c9c1126b8b06ba6e9c13ee885606486be63e94954d09644              896 Packages.xz

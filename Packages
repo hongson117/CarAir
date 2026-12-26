@@ -1,0 +1,53 @@
+Package: com.carair.tweak
+Name: CarAir
+Version: 2.5.4
+Architecture: iphoneos-arm
+Installed-Size: 2324
+Depends: ellekit | mobilesubstrate | org.coolstar.libhooker, preferenceloader
+Section: Tweaks
+Maintainer: CarAir Dev
+Author: CarAir Dev
+Description: Full Multi-Process Wired & Wireless CarPlay App Bridge, 1-Screen Full-Max Cinema Mode & Theater Playback Control Bar (YouTube, TorrPlayer, Aces, IPTV...), Split-Screen (Media + Waze / Google Maps), Dynamic Map-Unified Speed Bubble, On-Car Touch Keyboard, and Diagnostic Logger for iOS 15-16.
+Filename: debs/com.carair.tweak_2.5.4_iphoneos-arm.deb
+Size: 461860
+MD5sum: 80f520a4ae65ac366d6a37d2f774eca9
+SHA1: 62d631dadb9a231829c76d709e58eb3a99fb1b8a
+SHA256: fe77557949c5af39502e7f88f15977eea625220dd0d1928e5f1a1f81bcfd6f29
+Icon: https://hongson117.github.io/carair/CydiaIcon@3x.png
+SileoDepiction: https://hongson117.github.io/carair/depictions/com.carair.tweak.json
+
+Package: com.carair.tweak
+Name: CarAir
+Version: 2.5.4
+Architecture: iphoneos-arm64
+Installed-Size: 2324
+Depends: ellekit | mobilesubstrate | org.coolstar.libhooker, preferenceloader
+Section: Tweaks
+Maintainer: CarAir Dev
+Author: CarAir Dev
+Description: Full Multi-Process Wired & Wireless CarPlay App Bridge, 1-Screen Full-Max Cinema Mode & Theater Playback Control Bar (YouTube, TorrPlayer, Aces, IPTV...), Split-Screen (Media + Waze / Google Maps), Dynamic Map-Unified Speed Bubble, On-Car Touch Keyboard, and Diagnostic Logger for iOS 15-16.
+Filename: debs/com.carair.tweak_2.5.4_iphoneos-arm64.deb
+Size: 461868
+MD5sum: 8103cc396992c33276941d5cc9f0b8f8
+SHA1: a13d66303c33ae327991a58b32fa4cb21f0b421f
+SHA256: f24c5d14c454c5005740b5972dd57a957b6a76c3fa6d6a24d5d5a987cdd7bae3
+Icon: https://hongson117.github.io/carair/CydiaIcon@3x.png
+SileoDepiction: https://hongson117.github.io/carair/depictions/com.carair.tweak.json
+
+Package: com.carair.tweak
+Name: CarAir
+Version: 2.5.4
+Architecture: iphoneos-arm64e
+Installed-Size: 2328
+Depends: ellekit | mobilesubstrate | org.coolstar.libhooker, preferenceloader
+Section: Tweaks
+Maintainer: CarAir Dev
+Author: CarAir Dev
+Description: Full Multi-Process Wired & Wireless CarPlay App Bridge, 1-Screen Full-Max Cinema Mode & Theater Playback Control Bar (YouTube, TorrPlayer, Aces, IPTV...), Split-Screen (Media + Waze / Google Maps), Dynamic Map-Unified Speed Bubble, On-Car Touch Keyboard, and Diagnostic Logger for iOS 15-16.
+Filename: debs/com.carair.tweak_2.5.4_iphoneos-arm64e.deb
+Size: 461790
+MD5sum: b956a7aaefa500e58831c19676e8ce6a
+SHA1: e3e21e690ce9211105fddb4e0f17c77a602e7f64
+SHA256: ff19d8b21df49560962e0d9bc95902c8c22f8c54c8d33de7d216cf726e1067e1
+Icon: https://hongson117.github.io/carair/CydiaIcon@3x.png
+SileoDepiction: https://hongson117.github.io/carair/depictions/com.carair.tweak.json

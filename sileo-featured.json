@@ -1,0 +1,13 @@
+{
+  "class": "FeaturedBannersView",
+  "itemSize": "{296, 148}",
+  "itemCornerRadius": 14,
+  "banners": [
+    {
+      "url": "https://hongson117.github.io/carair/assets/icon.png",
+      "title": "CarAir v2.5.4 — Split CarPlay & Waze Bubble",
+      "package": "com.carair.tweak",
+      "hideShadow": false
+    }
+  ]
+}
