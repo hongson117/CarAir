@@ -5,6 +5,44 @@
 #import "CALogger.h"
 #include <notify.h>
 
+static void CASyncYouTubeIPadLogicalSize(CGSize sz) {
+    static int sYTiPadSizeTok = -1;
+    static uint64_t sLastPacked = 0;
+    if (sYTiPadSizeTok == -1) {
+        notify_register_check("com.carair.yt.ipad.size", &sYTiPadSizeTok);
+    }
+    uint64_t w = (uint64_t)llround(MAX(768.0, MIN(1200.0, sz.width)));
+    uint64_t h = (uint64_t)llround(MAX(500.0, MIN(900.0, sz.height)));
+    uint64_t packed = (w << 16) | (h & 0xFFFFULL);
+    if (sYTiPadSizeTok != -1 && sLastPacked != packed) {
+        sLastPacked = packed;
+        notify_set_state(sYTiPadSizeTok, packed);
+    }
+}
+
+static CGSize CAComputeYouTubeIPadLogicalSizeForPane(CGRect b) {
+    if (b.size.width < 120.0 || b.size.height < 120.0) {
+        return CGSizeMake(1007.0, 600.0);
+    }
+    CGFloat targetW = (b.size.width < 460.0) ? 900.0 : 960.0;
+    CGFloat aspect = b.size.width / MAX(b.size.height, 1.0);
+    CGFloat logicalW = targetW;
+    CGFloat logicalH = round(logicalW / MAX(aspect, 0.5));
+    if (logicalH < 600.0) {
+        logicalH = 600.0;
+        logicalW = round(logicalH * aspect);
+    }
+    if (logicalW > 1120.0) {
+        logicalW = 1120.0;
+        logicalH = round(logicalW / MAX(aspect, 0.5));
+    }
+    if (logicalH > 780.0) {
+        logicalH = 780.0;
+        logicalW = round(logicalH * aspect);
+    }
+    return CGSizeMake(logicalW, logicalH);
+}
+
 static void CASyncYouTubeIPadDarwinState(BOOL active) {
     static int sYTiPadTok = -1;
     static int sLastVal = -1;
@@ -202,6 +240,7 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
     NSUInteger gen = self.loadGeneration;
 
     if (self.iPadTwoColumnMode && [bundleID isEqualToString:@"com.google.ios.youtube"]) {
+        CASyncYouTubeIPadLogicalSize(CAComputeYouTubeIPadLogicalSizeForPane(self.bounds));
         CASyncYouTubeIPadDarwinState(YES);
     } else if (![bundleID isEqualToString:@"com.google.ios.youtube"] && self.iPadTwoColumnMode) {
         _iPadTwoColumnMode = NO;
@@ -379,6 +418,7 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
     BOOL wasActive = _iPadTwoColumnMode;
     _iPadTwoColumnMode = iPadTwoColumnMode;
     if (iPadTwoColumnMode) {
+        CASyncYouTubeIPadLogicalSize(CAComputeYouTubeIPadLogicalSizeForPane(self.bounds));
         CASyncYouTubeIPadDarwinState(YES);
     } else if (wasActive || [self.bundleID isEqualToString:@"com.google.ios.youtube"]) {
         CASyncYouTubeIPadDarwinState(NO);
@@ -431,25 +471,13 @@ static void CASyncYouTubeIPadDarwinState(BOOL active) {
         targetOrientation = UIInterfaceOrientationPortrait;
     } else if (self.iPadTwoColumnMode && b.size.width > b.size.height &&
                [self.bundleID isEqualToString:@"com.google.ios.youtube"]) {
-        // v2.5.1 YouTube iPad 2-Column Watch Layout (Video + Comments left ~65%, Suggested Videos right ~35%):
+        // v2.5.3 YouTube iPad 2-Column Watch Layout (Video + Comments left ~65%, Suggested Videos right ~35%):
         // Uses landscape Regular x Regular logical canvas >= 900pt wide (e.g. 900x738 on VF8, 1007x600 on 16:9)
-        // scaled cleanly to fit paneBounds with zero overflow.
-        CGFloat targetW = (b.size.width < 460.0) ? 900.0 : 960.0;
-        CGFloat aspect = b.size.width / MAX(b.size.height, 1.0);
-        CGFloat logicalW = targetW;
-        CGFloat logicalH = round(logicalW / MAX(aspect, 0.5));
-        if (logicalH < 600.0) {
-            logicalH = 600.0;
-            logicalW = round(logicalH * aspect);
-        }
-        if (logicalW > 1120.0) {
-            logicalW = 1120.0;
-            logicalH = round(logicalW / MAX(aspect, 0.5));
-        }
-        if (logicalH > 780.0) {
-            logicalH = 780.0;
-            logicalW = round(logicalH * aspect);
-        }
+        // scaled cleanly to fit paneBounds with zero overflow, and publishes logical size to YouTube client.
+        CGSize padSz = CAComputeYouTubeIPadLogicalSizeForPane(b);
+        CASyncYouTubeIPadLogicalSize(padSz);
+        CGFloat logicalW = padSz.width;
+        CGFloat logicalH = padSz.height;
         effScale = MIN(b.size.width / logicalW, b.size.height / logicalH);
         if (effScale < 0.20) effScale = 0.20;
         logicalFrame = CGRectMake(0, 0, logicalW, logicalH);

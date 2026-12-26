@@ -36,6 +36,67 @@ static BOOL CAIsYouTubeIPadLayoutActiveNow(void) {
     return (val == 1);
 }
 
+static CGSize CAYouTubeIPadLogicalSizeNow(void) {
+    static int sYTiPadSizeTok = -1;
+    if (sYTiPadSizeTok == -1) {
+        notify_register_check("com.carair.yt.ipad.size", &sYTiPadSizeTok);
+    }
+    uint64_t packed = 0;
+    if (sYTiPadSizeTok != -1) {
+        notify_get_state(sYTiPadSizeTok, &packed);
+    }
+    uint64_t w = (packed >> 16) & 0xFFFFULL;
+    uint64_t h = packed & 0xFFFFULL;
+    if (w >= 768 && w <= 1400 && h >= 480 && h <= 1000) {
+        return CGSizeMake((CGFloat)w, (CGFloat)h);
+    }
+    return CGSizeMake(1007.0, 600.0);
+}
+
+typedef BOOL (*CAYTIsIPadIMP)(id, SEL);
+static CAYTIsIPadIMP gOrigYTCommonUtilsIsIPadIMP = NULL;
+static CAYTIsIPadIMP gOrigOGLMetricsIsIPadIMP = NULL;
+
+static BOOL CAHookedYTCommonUtilsIsIPad(id self, SEL _cmd) {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return YES;
+    }
+    return gOrigYTCommonUtilsIsIPadIMP ? gOrigYTCommonUtilsIsIPadIMP(self, _cmd) : NO;
+}
+
+static BOOL CAHookedOGLMetricsIsIPad(id self, SEL _cmd) {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return YES;
+    }
+    return gOrigOGLMetricsIsIPadIMP ? gOrigOGLMetricsIsIPadIMP(self, _cmd) : NO;
+}
+
+static void CAInstallYouTubeIPadClassHooks(void) {
+    static BOOL sInstalled = NO;
+    if (sInstalled || !gIsYouTubeApp) return;
+    sInstalled = YES;
+    SEL isIPadSel = NSSelectorFromString(@"isIPad");
+    BOOL hookedYT = NO, hookedOGL = NO;
+    Class ytCls = objc_getClass("YTCommonUtils");
+    if (ytCls) {
+        Method m = class_getClassMethod(ytCls, isIPadSel);
+        if (m) {
+            gOrigYTCommonUtilsIsIPadIMP = (CAYTIsIPadIMP)method_setImplementation(m, (IMP)CAHookedYTCommonUtilsIsIPad);
+            hookedYT = YES;
+        }
+    }
+    Class oglCls = objc_getClass("OGLMetrics");
+    if (oglCls) {
+        Method m = class_getClassMethod(oglCls, isIPadSel);
+        if (m) {
+            gOrigOGLMetricsIsIPadIMP = (CAYTIsIPadIMP)method_setImplementation(m, (IMP)CAHookedOGLMetricsIsIPad);
+            hookedOGL = YES;
+        }
+    }
+    CALogInfo(@"CLIENT", @"[YT-IPAD] Installed YouTube iPad class hooks: YTCommonUtils.isIPad=%d OGLMetrics.isIPad=%d activeNow=%d",
+              hookedYT, hookedOGL, CAIsYouTubeIPadLayoutActiveNow());
+}
+
 static UITraitCollection *CAYouTubeIPadTraitOverride(UITraitCollection *orig) {
     if (!orig) return orig;
     if (orig.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
@@ -956,6 +1017,28 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
         }
         return;
     }
+    if ([pkt hasPrefix:@"YT_OPEN_URL|"]) {
+        if (!gIsYouTubeApp) return;
+        NSString *urlStr = [pkt substringFromIndex:12];
+        NSURL *url = urlStr.length ? [NSURL URLWithString:urlStr] : nil;
+        if (url) {
+            UIApplication *app = [UIApplication sharedApplication];
+            id<UIApplicationDelegate> del = app.delegate;
+            BOOL handled = NO;
+            if (del && [del respondsToSelector:@selector(application:openURL:options:)]) {
+                @try {
+                    handled = [del application:app openURL:url options:@{}];
+                } @catch (__unused NSException *e) {}
+            }
+            if (!handled) {
+                @try {
+                    [app openURL:url options:@{} completionHandler:nil];
+                } @catch (__unused NSException *e) {}
+            }
+            CALogInfo(@"CLIENT", @"[YT-IPAD] Dispatched YT_OPEN_URL=%@ (delegateHandled=%d)", urlStr, handled);
+        }
+        return;
+    }
     if ([pkt hasPrefix:@"CARAIR_HOSTED|"]) {
         BOOL hosted = [[pkt substringFromIndex:14] boolValue];
         gClientActivelyHostedInCarAir = hosted;
@@ -1766,6 +1849,13 @@ static void CAInstallWazeModCompatibleHooks(void) {
     return orig;
 }
 
+- (UIInterfaceOrientation)statusBarOrientation {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return UIInterfaceOrientationLandscapeRight;
+    }
+    return %orig;
+}
+
 - (void)sendEvent:(UIEvent *)event {
     if (event.type == UIEventTypeTouches) {
         BOOL cpActive = gIsBridgedClient && [CAPrefs shared].enabled && CAIsCarPlaySessionActiveNow();
@@ -2055,6 +2145,14 @@ static void CAInstallWazeModCompatibleHooks(void) {
     return orig;
 }
 
+- (CGRect)bounds {
+    if (CAIsYouTubeIPadLayoutActiveNow() && self == [UIScreen mainScreen]) {
+        CGSize sz = CAYouTubeIPadLogicalSizeNow();
+        return CGRectMake(0.0, 0.0, sz.width, sz.height);
+    }
+    return %orig;
+}
+
 %end
 
 #pragma mark - YouTube 2-Column iPad Watch Layout (1-Screen Non-Full CarPlay Only)
@@ -2064,6 +2162,13 @@ static void CAInstallWazeModCompatibleHooks(void) {
 - (UIUserInterfaceIdiom)userInterfaceIdiom {
     if (CAIsYouTubeIPadLayoutActiveNow()) {
         return UIUserInterfaceIdiomPad;
+    }
+    return %orig;
+}
+
+- (UIDeviceOrientation)orientation {
+    if (CAIsYouTubeIPadLayoutActiveNow()) {
+        return UIDeviceOrientationLandscapeLeft;
     }
     return %orig;
 }
@@ -2697,21 +2802,43 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
         if (prefs.prefsFileReadableOnDisk) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.2 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, ytIPadBoot=%d, diskPrefsReadable=1, powerSaver=1)",
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.3 loaded in %@ (isNav=%d, isWaze=%d, isYT=%d, ytIPadBoot=%d, diskPrefsReadable=1, powerSaver=1)",
                       bundleID, gIsNavigationApp, gIsWazeApp, gIsYouTubeApp, CAIsYouTubeIPadLayoutActiveNow());
             CAStartClientKeyboardBridge(bundleID);
         } else if (gIsYouTubeApp) {
-            CALogInfo(@"CLIENT", @"CarAirClient v2.5.2 loaded in com.google.ios.youtube (ytIPadBoot=%d)",
+            CALogInfo(@"CLIENT", @"CarAirClient v2.5.3 loaded in com.google.ios.youtube (ytIPadBoot=%d)",
                       CAIsYouTubeIPadLayoutActiveNow());
         }
 
         %init(BridgedClientHooks);
+        if (gIsYouTubeApp) {
+            CAInstallYouTubeIPadClassHooks();
+        }
         CASyncPrefsOverUDPAsync(bundleID);
 
         if (gIsYouTubeApp) {
             static int sYTiPadListenTok = 0;
             notify_register_dispatch("com.carair.yt.ipad", &sYTiPadListenTok, dispatch_get_main_queue(), ^(__unused int tok) {
                 CARefreshYouTubeIPadLayoutOnMain();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                Class ytCls = objc_getClass("YTCommonUtils");
+                SEL isIPadSel = NSSelectorFromString(@"isIPad");
+                BOOL ytPad = (ytCls && [ytCls respondsToSelector:isIPadSel])
+                    ? ((BOOL (*)(id, SEL))objc_msgSend)(ytCls, isIPadSel) : NO;
+                CGRect scrB = [UIScreen mainScreen].bounds;
+                UIWindow *kw = CAAllAppWindows().firstObject;
+                CGRect winB = kw ? kw.bounds : CGRectZero;
+                UITraitCollection *tc = kw ? kw.traitCollection : nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                long sbOrient = (long)[UIApplication sharedApplication].statusBarOrientation;
+#pragma clang diagnostic pop
+                CALogInfo(@"CLIENT", @"[YT-IPAD-DIAG] active=%d ytIsIPad=%d devIdiom=%ld scrBounds=%@ winBounds=%@ hSC=%ld vSC=%ld sbOrient=%ld",
+                          CAIsYouTubeIPadLayoutActiveNow(), ytPad, (long)[UIDevice currentDevice].userInterfaceIdiom,
+                          NSStringFromCGRect(scrB), NSStringFromCGRect(winB),
+                          (long)(tc ? tc.horizontalSizeClass : -1), (long)(tc ? tc.verticalSizeClass : -1),
+                          sbOrient);
             });
         }
 
