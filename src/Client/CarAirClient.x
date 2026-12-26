@@ -12,6 +12,7 @@
 #include <notify.h>
 #include <fcntl.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <unistd.h>
 #include <string.h>
 #import "CALogger.h"
@@ -316,8 +317,76 @@ static void CAAdjustAudioCategoryAndOptions(NSString * __strong *categoryInOut,
 
 #pragma mark - On-Car Touch Keyboard Client Responder Bridge (Avangelista/CarTube Referenced)
 
+static __weak UIResponder *gLastFocusedKeyInput = nil;
+static NSTimeInterval gLastKBFocusSentAt = 0.0;
+static __weak UIResponder *gLastLoggedKBResponder = nil;
+static NSTimeInterval gLastKBLogAt = 0.0;
+
+static NSArray<UIWindow *> *CAAllAppWindows(void) {
+    NSMutableOrderedSet<UIWindow *> *set = [NSMutableOrderedSet orderedSet];
+    UIApplication *app = [UIApplication sharedApplication];
+    for (UIScene *sc in app.connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                if (w) [set addObject:w];
+            }
+        }
+    }
+    for (UIWindow *w in app.windows) {
+        if (w) [set addObject:w];
+    }
+    if (app.keyWindow) {
+        [set addObject:app.keyWindow];
+    }
+    return set.array;
+}
+
+static BOOL CAIsEditableKeyInputResponder(id obj) {
+    if (![obj isKindOfClass:[UIResponder class]]) return NO;
+    if ([obj isKindOfClass:[UITextField class]]) return YES;
+    if ([obj isKindOfClass:[UITextView class]]) {
+        return ((UITextView *)obj).isEditable;
+    }
+    if ([obj isKindOfClass:[UIView class]]) {
+        if ([obj conformsToProtocol:@protocol(UIKeyInput)] ||
+            [obj conformsToProtocol:@protocol(UITextInput)]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static UIResponder *CAResolveEditableResponder(id candidate) {
+    if (![candidate isKindOfClass:[UIResponder class]]) return nil;
+    if ([candidate isKindOfClass:[UITextField class]]) return (UIResponder *)candidate;
+    if ([candidate isKindOfClass:[UITextView class]]) {
+        return ((UITextView *)candidate).isEditable ? (UIResponder *)candidate : nil;
+    }
+
+    // On iOS 15, [window _firstResponder] inside a UITextField is often private _UIFieldEditor / UIFieldEditor!
+    // Walk up its delegate and superview chain to unwrap the real owning UITextField or UITextView so
+    // EditingChanged, autocomplete suggestions, and textFieldShouldReturn: all fire properly in YouTube!
+    if ([candidate respondsToSelector:@selector(delegate)]) {
+        id del = [(id)candidate performSelector:@selector(delegate)];
+        if ([del isKindOfClass:[UITextField class]]) return (UIResponder *)del;
+        if ([del isKindOfClass:[UITextView class]] && ((UITextView *)del).isEditable) return (UIResponder *)del;
+    }
+    if ([candidate isKindOfClass:[UIView class]]) {
+        UIView *cur = ((UIView *)candidate).superview;
+        for (int depth = 0; cur && depth < 6; depth++, cur = cur.superview) {
+            if ([cur isKindOfClass:[UITextField class]]) return cur;
+            if ([cur isKindOfClass:[UITextView class]] && ((UITextView *)cur).isEditable) return cur;
+        }
+    }
+    if ([candidate conformsToProtocol:@protocol(UIKeyInput)] ||
+        [candidate conformsToProtocol:@protocol(UITextInput)]) {
+        return (UIResponder *)candidate;
+    }
+    return nil;
+}
+
 static UIResponder *CAFindFirstResponderInView(UIView *v) {
-    if (!v) return nil;
+    if (!v || v.hidden || v.alpha < 0.01) return nil;
     if ([v isFirstResponder]) return v;
     for (UIView *sub in v.subviews) {
         UIResponder *found = CAFindFirstResponderInView(sub);
@@ -326,51 +395,88 @@ static UIResponder *CAFindFirstResponderInView(UIView *v) {
     return nil;
 }
 
+static UIResponder *CAFindVisibleEditableInputInView(UIView *v) {
+    if (!v || v.hidden || v.alpha < 0.05) return nil;
+    if ([v isKindOfClass:[UITextField class]] && v.userInteractionEnabled &&
+        v.bounds.size.width >= 40.0 && v.bounds.size.height >= 16.0) {
+        return v;
+    }
+    if ([v isKindOfClass:[UITextView class]] && ((UITextView *)v).isEditable &&
+        v.userInteractionEnabled && v.bounds.size.width >= 40.0 && v.bounds.size.height >= 16.0) {
+        return v;
+    }
+    for (UIView *sub in v.subviews) {
+        UIResponder *found = CAFindVisibleEditableInputInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
 static UIResponder *CACurrentKeyInputFirstResponder(void) {
-    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        if ([sc isKindOfClass:[UIWindowScene class]]) {
-            [wins addObjectsFromArray:((UIWindowScene *)sc).windows];
-        }
-    }
-    if (!wins.count) {
-        [wins addObjectsFromArray:[UIApplication sharedApplication].windows];
-    }
+    NSArray<UIWindow *> *wins = CAAllAppWindows();
     SEL frSel = NSSelectorFromString(@"_firstResponder");
     for (UIWindow *w in wins) {
+        if (w.hidden) continue;
         if ([w respondsToSelector:frSel]) {
             id r = ((id (*)(id, SEL))objc_msgSend)(w, frSel);
-            if ([r isKindOfClass:[UIResponder class]] && [r conformsToProtocol:@protocol(UIKeyInput)]) {
-                return (UIResponder *)r;
-            }
+            UIResponder *resolved = CAResolveEditableResponder(r);
+            if (resolved) return resolved;
         }
         UIResponder *walked = CAFindFirstResponderInView(w);
-        if (walked && [walked conformsToProtocol:@protocol(UIKeyInput)]) {
-            return walked;
-        }
+        UIResponder *resolvedWalk = CAResolveEditableResponder(walked);
+        if (resolvedWalk) return resolvedWalk;
     }
     return nil;
 }
 
 static NSString *CAExtractTextFromResponder(UIResponder *r) {
-    if (!r) return @"";
-    if ([r isKindOfClass:[UITextField class]]) {
-        return CASanitizeField(((UITextField *)r).text ?: @"");
+    UIResponder *resolved = CAResolveEditableResponder(r) ?: r;
+    if (!resolved) return @"";
+    if ([resolved isKindOfClass:[UITextField class]]) {
+        return CASanitizeField(((UITextField *)resolved).text ?: @"");
     }
-    if ([r isKindOfClass:[UITextView class]]) {
-        return CASanitizeField(((UITextView *)r).text ?: @"");
+    if ([resolved isKindOfClass:[UITextView class]]) {
+        return CASanitizeField(((UITextView *)resolved).text ?: @"");
     }
-    if ([r respondsToSelector:@selector(text)]) {
-        id t = [(id)r performSelector:@selector(text)];
+    if ([resolved respondsToSelector:@selector(text)]) {
+        id t = [(id)resolved performSelector:@selector(text)];
         if ([t isKindOfClass:[NSString class]]) return CASanitizeField(t);
     }
     return @"";
 }
 
+static void CAReportKeyInputFocus(UIResponder *candidate, NSString *bundleID, NSString *reason) {
+    if (!gIsBridgedClient || ![CAPrefs shared].enabled || !bundleID.length || gClientKBPort <= 1024) return;
+    UIResponder *r = CAResolveEditableResponder(candidate) ?: CACurrentKeyInputFirstResponder();
+    if (!r) return;
+    gLastFocusedKeyInput = r;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    gLastKBFocusSentAt = now;
+    NSString *txt = CAExtractTextFromResponder(r);
+    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", bundleID, gClientKBPort, txt]);
+    if (gLastLoggedKBResponder != r || (now - gLastKBLogAt) > 1.5) {
+        gLastLoggedKBResponder = r;
+        gLastKBLogAt = now;
+        CALogInfo(@"KB", @"Focused %@ in %@ via %@ (port=%u, len=%lu)",
+                  NSStringFromClass([r class]), bundleID, reason ?: @"?", gClientKBPort, (unsigned long)txt.length);
+    }
+}
+
 static void CANotifyResponderTextChanged(UIResponder *r, NSString *bundleID) {
     if ([r isKindOfClass:[UITextField class]]) {
-        [(UITextField *)r sendActionsForControlEvents:UIControlEventEditingChanged];
-        [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:r];
+        UITextField *tf = (UITextField *)r;
+        [tf sendActionsForControlEvents:UIControlEventEditingChanged];
+        [[NSNotificationCenter defaultCenter] postNotificationName:UITextFieldTextDidChangeNotification object:tf];
+        UIView *cur = tf.superview;
+        for (int d = 0; cur && d < 6; d++, cur = cur.superview) {
+            if ([cur isKindOfClass:[UISearchBar class]]) {
+                UISearchBar *sb = (UISearchBar *)cur;
+                if ([sb.delegate respondsToSelector:@selector(searchBar:textDidChange:)]) {
+                    [sb.delegate searchBar:sb textDidChange:(tf.text ?: @"")];
+                }
+                break;
+            }
+        }
     } else if ([r isKindOfClass:[UITextView class]]) {
         UITextView *tv = (UITextView *)r;
         if ([tv.delegate respondsToSelector:@selector(textViewDidChange:)]) {
@@ -852,22 +958,113 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
         return;
     }
 
+    if ([pkt isEqualToString:@"KB_FOCUS_SCAN"]) {
+        UIResponder *r = CACurrentKeyInputFirstResponder();
+        if (!r && gLastFocusedKeyInput) {
+            UIResponder *prev = gLastFocusedKeyInput;
+            if (![prev isKindOfClass:[UIView class]] || (((UIView *)prev).window && !((UIView *)prev).hidden)) {
+                r = prev;
+            }
+        }
+        if (!r) {
+            for (UIWindow *w in [CAAllAppWindows() reverseObjectEnumerator]) {
+                if (w.hidden) continue;
+                r = CAFindVisibleEditableInputInView(w);
+                if (r) break;
+            }
+        }
+        if (r) {
+            if ([r isKindOfClass:[UIView class]]) {
+                UIWindow *w = ((UIView *)r).window;
+                if (w && !w.isKeyWindow) [w makeKeyWindow];
+            }
+            if (![r isFirstResponder]) {
+                [r becomeFirstResponder];
+            }
+            CAReportKeyInputFocus(r, bundleID, @"KB_FOCUS_SCAN");
+        }
+        return;
+    }
+
     UIResponder *r = CACurrentKeyInputFirstResponder();
     if ([pkt isEqualToString:@"BLUR"]) {
         if (r) [r resignFirstResponder];
+        else if (gLastFocusedKeyInput) [gLastFocusedKeyInput resignFirstResponder];
         return;
     }
+    if (!r && gLastFocusedKeyInput) {
+        UIResponder *prev = gLastFocusedKeyInput;
+        if (![prev isKindOfClass:[UIView class]] || (((UIView *)prev).window && !((UIView *)prev).hidden)) {
+            r = prev;
+            if ([r isKindOfClass:[UIView class]]) {
+                UIWindow *w = ((UIView *)r).window;
+                if (w && !w.isKeyWindow) [w makeKeyWindow];
+            }
+            if (![r isFirstResponder]) {
+                [r becomeFirstResponder];
+            }
+        }
+    }
+    r = CAResolveEditableResponder(r) ?: r;
     if (!r || ![r conformsToProtocol:@protocol(UIKeyInput)]) return;
+    gLastFocusedKeyInput = r;
     id<UIKeyInput> keyIn = (id<UIKeyInput>)r;
 
     if ([pkt hasPrefix:@"KEY|"]) {
         NSString *ch = [pkt substringFromIndex:4];
         if (ch.length) {
-            [keyIn insertText:ch];
+            if ([r isKindOfClass:[UITextField class]]) {
+                UITextField *tf = (UITextField *)r;
+                NSString *before = tf.text ?: @"";
+                [keyIn insertText:ch];
+                if ([(tf.text ?: @"") isEqualToString:before]) {
+                    NSRange endRange = NSMakeRange(before.length, 0);
+                    BOOL allow = YES;
+                    if ([tf.delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)]) {
+                        allow = [tf.delegate textField:tf shouldChangeCharactersInRange:endRange replacementString:ch];
+                    }
+                    if (allow) {
+                        tf.text = [before stringByAppendingString:ch];
+                    }
+                }
+            } else if ([r isKindOfClass:[UITextView class]]) {
+                UITextView *tv = (UITextView *)r;
+                NSString *before = tv.text ?: @"";
+                [keyIn insertText:ch];
+                if ([(tv.text ?: @"") isEqualToString:before]) {
+                    tv.text = [before stringByAppendingString:ch];
+                }
+            } else {
+                [keyIn insertText:ch];
+            }
             CANotifyResponderTextChanged(r, bundleID);
         }
     } else if ([pkt isEqualToString:@"BS"]) {
-        [keyIn deleteBackward];
+        if ([r isKindOfClass:[UITextField class]]) {
+            UITextField *tf = (UITextField *)r;
+            NSString *before = tf.text ?: @"";
+            [keyIn deleteBackward];
+            if (before.length > 0 && [(tf.text ?: @"") isEqualToString:before]) {
+                NSRange lastRange = [before rangeOfComposedCharacterSequenceAtIndex:(before.length - 1)];
+                BOOL allow = YES;
+                if ([tf.delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)]) {
+                    allow = [tf.delegate textField:tf shouldChangeCharactersInRange:lastRange replacementString:@""];
+                }
+                if (allow) {
+                    tf.text = [before substringToIndex:lastRange.location];
+                }
+            }
+        } else if ([r isKindOfClass:[UITextView class]]) {
+            UITextView *tv = (UITextView *)r;
+            NSString *before = tv.text ?: @"";
+            [keyIn deleteBackward];
+            if (before.length > 0 && [(tv.text ?: @"") isEqualToString:before]) {
+                NSRange lastRange = [before rangeOfComposedCharacterSequenceAtIndex:(before.length - 1)];
+                tv.text = [before substringToIndex:lastRange.location];
+            }
+        } else {
+            [keyIn deleteBackward];
+        }
         CANotifyResponderTextChanged(r, bundleID);
     } else if ([pkt isEqualToString:@"CLR"]) {
         if ([r isKindOfClass:[UITextField class]]) {
@@ -888,6 +1085,18 @@ static void CAHandleIncomingKeyboardPacketOnMain(NSString *pkt, NSString *bundle
                 handled = [tf.delegate textFieldShouldReturn:tf];
             }
             [tf sendActionsForControlEvents:UIControlEventEditingDidEndOnExit];
+            // Also notify enclosing UISearchBar delegate if this field belongs to a UISearchBar
+            UIView *cur = tf.superview;
+            for (int d = 0; cur && d < 6; d++, cur = cur.superview) {
+                if ([cur isKindOfClass:[UISearchBar class]]) {
+                    UISearchBar *sb = (UISearchBar *)cur;
+                    if ([sb.delegate respondsToSelector:@selector(searchBarSearchButtonClicked:)]) {
+                        [sb.delegate searchBarSearchButtonClicked:sb];
+                        handled = YES;
+                    }
+                    break;
+                }
+            }
             if (!handled) {
                 [keyIn insertText:@"\n"];
             }
@@ -916,6 +1125,7 @@ static void CAStartClientKeyboardBridge(NSString *bundleID) {
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
         if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+            CALogWarn(@"KB", @"Client KB UDP bind failed in %@ (errno=%d)", bundleID, errno);
             close(fd);
             return;
         }
@@ -964,38 +1174,43 @@ static void CAStartClientKeyboardBridge(NSString *bundleID) {
             notify_get_state(tok, &active);
             if (active == 1) reRegisterKBPort();
         });
-        void (^reportFocus)(void) = ^{
+
+        void (^reportFocusFromNote)(NSNotification *, NSString *) = ^(NSNotification *n, NSString *tag) {
+            id obj = n.object;
             dispatch_async(dispatch_get_main_queue(), ^{
-                UIResponder *r = CACurrentKeyInputFirstResponder();
-                if (r && gClientKBPort > 1024) {
-                    NSString *txt = CAExtractTextFromResponder(r);
-                    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_FOCUS|%@|%u|%@", bundleID, gClientKBPort, txt]);
-                }
+                CAReportKeyInputFocus([obj isKindOfClass:[UIResponder class]] ? (UIResponder *)obj : nil, bundleID, tag);
             });
         };
-        [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
-        [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
-        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportFocus(); }];
+        [nc addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportFocusFromNote(n, @"UITextFieldDidBegin"); }];
+        [nc addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportFocusFromNote(n, @"UITextViewDidBegin"); }];
+        [nc addObserverForName:UIKeyboardWillShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportFocusFromNote(n, @"UIKeyboardWillShow"); }];
+        [nc addObserverForName:UIKeyboardDidShowNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportFocusFromNote(n, @"UIKeyboardDidShow"); }];
 
-        void (^reportChange)(void) = ^{
-            UIResponder *r = CACurrentKeyInputFirstResponder();
+        void (^reportChange)(NSNotification *) = ^(NSNotification *n) {
+            UIResponder *r = CAResolveEditableResponder(n.object) ?: CACurrentKeyInputFirstResponder();
             if (r) {
+                gLastFocusedKeyInput = r;
                 CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_TEXT|%@|%@", bundleID, CAExtractTextFromResponder(r)]);
             }
         };
-        [nc addObserverForName:UITextFieldTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportChange(); }];
-        [nc addObserverForName:UITextViewTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportChange(); }];
+        [nc addObserverForName:UITextFieldTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportChange(n); }];
+        [nc addObserverForName:UITextViewTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { reportChange(n); }];
 
-        void (^reportBlur)(void) = ^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (!CACurrentKeyInputFirstResponder()) {
-                    CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_BLUR|%@", bundleID]);
+        void (^reportBlur)(BOOL) = ^(BOOL fromKeyboardHide) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (CACurrentKeyInputFirstResponder()) return;
+                if (gLastFocusedKeyInput && [gLastFocusedKeyInput isFirstResponder]) return;
+                // On iOS 15 CarPlay-hosted scenes, UIKeyboardWillHide often fires right after focus because the iPhone
+                // is locked; never let that transient system keyboard hide slam CarAir's On-Car Keyboard shut!
+                if (fromKeyboardHide && ([[NSDate date] timeIntervalSince1970] - gLastKBFocusSentAt) < 0.80) {
+                    return;
                 }
+                CASendUDPToSpringBoard([NSString stringWithFormat:@"KB_BLUR|%@", bundleID]);
             });
         };
-        [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
-        [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
-        [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(); }];
+        [nc addObserverForName:UITextFieldTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(NO); }];
+        [nc addObserverForName:UITextViewTextDidEndEditingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(NO); }];
+        [nc addObserverForName:UIKeyboardWillHideNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *n) { reportBlur(YES); }];
     });
 }
 
@@ -1342,24 +1557,86 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 - (UIApplicationState)applicationState {
     UIApplicationState orig = %orig;
-    // Keep Waze's OpenGL/Metal map CADisplayLink rendering when hosted in Split-Screen even if an alert window
-    // transiently marks the scene ForegroundInactive (never override true Background state for GPU safety!)
-    if (gIsWazeApp && gIsBridgedClient && [CAPrefs shared].enabled && orig == UIApplicationStateInactive) {
+    // Keep hosted apps (YouTube Search keyboard/firstResponder on iOS 15 AND Waze Metal map) in active
+    // foreground state while projected to CarPlay (never override true Background state for GPU safety!)
+    if (gIsBridgedClient && [CAPrefs shared].enabled && orig == UIApplicationStateInactive &&
+        (gIsWazeApp || CAIsCarPlaySessionActiveNow())) {
         return UIApplicationStateActive;
     }
     return orig;
 }
 
 - (void)sendEvent:(UIEvent *)event {
-    if (!gIsNavigationApp && event.type == UIEventTypeTouches) {
+    if (event.type == UIEventTypeTouches) {
+        BOOL cpActive = gIsBridgedClient && [CAPrefs shared].enabled && CAIsCarPlaySessionActiveNow();
+        BOOL sawEnded = NO;
         for (UITouch *t in event.allTouches) {
-            if (t.phase == UITouchPhaseBegan || t.phase == UITouchPhaseEnded) {
-                gLastUserTouchInClientAt = [[NSDate date] timeIntervalSince1970];
-                break;
+            if (t.phase == UITouchPhaseBegan) {
+                if (!gIsNavigationApp) {
+                    gLastUserTouchInClientAt = [[NSDate date] timeIntervalSince1970];
+                }
+                if (cpActive && t.window && !t.window.isKeyWindow) {
+                    [t.window makeKeyWindow];
+                }
+            } else if (t.phase == UITouchPhaseEnded) {
+                if (!gIsNavigationApp) {
+                    gLastUserTouchInClientAt = [[NSDate date] timeIntervalSince1970];
+                }
+                sawEnded = YES;
             }
+        }
+        if (cpActive && sawEnded) {
+            NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIResponder *fr = CACurrentKeyInputFirstResponder();
+                if (fr) {
+                    CAReportKeyInputFocus(fr, bid, @"postTouchScan220ms");
+                }
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.52 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIResponder *fr = CACurrentKeyInputFirstResponder();
+                if (fr && ([[NSDate date] timeIntervalSince1970] - gLastKBFocusSentAt) > 0.45) {
+                    CAReportKeyInputFocus(fr, bid, @"postTouchScan520ms");
+                }
+            });
         }
     }
     %orig;
+}
+
+%end
+
+%hook UIResponder
+
+- (BOOL)becomeFirstResponder {
+    if (!gIsBridgedClient || ![CAPrefs shared].enabled || !CAIsEditableKeyInputResponder(self)) {
+        return %orig;
+    }
+    static BOOL sInBecomeFR = NO;
+    if (sInBecomeFR) {
+        return %orig;
+    }
+    sInBecomeFR = YES;
+    if (CAIsCarPlaySessionActiveNow() && [self isKindOfClass:[UIView class]]) {
+        UIWindow *w = ((UIView *)self).window;
+        if (w && !w.isKeyWindow) {
+            [w makeKeyWindow];
+        }
+    }
+    BOOL ok = %orig;
+    sInBecomeFR = NO;
+    if (ok || [self isFirstResponder]) {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        CAReportKeyInputFocus(self, bid, @"becomeFirstResponder");
+        __weak UIResponder *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIResponder *strongSelf = weakSelf;
+            if (strongSelf && ([strongSelf isFirstResponder] || CACurrentKeyInputFirstResponder() != nil)) {
+                CAReportKeyInputFocus(strongSelf, bid, @"becomeFirstResponder+160ms");
+            }
+        });
+    }
+    return ok;
 }
 
 %end
@@ -1368,7 +1645,8 @@ static void CAInstallWazeModCompatibleHooks(void) {
 
 - (UISceneActivationState)activationState {
     UISceneActivationState orig = %orig;
-    if (gIsWazeApp && gIsBridgedClient && [CAPrefs shared].enabled && orig == UISceneActivationStateForegroundInactive) {
+    if (gIsBridgedClient && [CAPrefs shared].enabled && orig == UISceneActivationStateForegroundInactive &&
+        (gIsWazeApp || CAIsCarPlaySessionActiveNow())) {
         return UISceneActivationStateForegroundActive;
     }
     return orig;
@@ -2045,7 +2323,7 @@ static BOOL CAShouldBlockUnsolicitedAppleMusicNow(void) {
         gIsWazeApp = ([bundleID isEqualToString:@"com.waze.iphone"] || [bundleID.lowercaseString containsString:@"waze"]);
 
         CALogInstallCrashAndMemoryMonitors(bundleID);
-        CALogInfo(@"CLIENT", @"CarAirClient v2.4.7 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1)",
+        CALogInfo(@"CLIENT", @"CarAirClient v2.4.8 loaded in %@ (isNav=%d, isWaze=%d, diskPrefsReadable=%d, cinemaBridge=1, map24fps=1, ios15KB=1)",
                   bundleID, gIsNavigationApp, gIsWazeApp, prefs.prefsFileReadableOnDisk);
 
         %init(BridgedClientHooks);

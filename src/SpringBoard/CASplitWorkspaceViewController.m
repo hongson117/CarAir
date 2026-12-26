@@ -597,6 +597,7 @@
                 [[CAPrefs shared] updateValue:@YES forKey:@"onCarKeyboardEnabled"];
             }
             [self showOnCarKeyboardForBundleID:target previewText:@""];
+            [[CAIPCBridge shared] sendKeyboardCommand:@"KB_FOCUS_SCAN" toBundleID:target];
         }
     }
 }

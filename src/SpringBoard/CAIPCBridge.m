@@ -403,6 +403,7 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
         if (bid.length && port > 1024 && port < 65535) {
             self.clientKeyboardPorts[bid] = @(port);
         }
+        CALogInfo(@"KB", @"SpringBoard received KB_FOCUS from %@ (port=%d, textLen=%lu)", bid, port, (unsigned long)txt.length);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[CACarPlayManager shared] handleClientTextInputDidFocusForBundleID:bid currentText:txt];
         });
@@ -419,6 +420,7 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
     }
     if ([cmd isEqualToString:@"KB_BLUR"] && parts.count >= 2) {
         NSString *bid = parts[1];
+        CALogInfo(@"KB", @"SpringBoard received KB_BLUR from %@", bid);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[CACarPlayManager shared] handleClientTextInputDidBlurForBundleID:bid];
         });
