@@ -17,6 +17,11 @@
 + (instancetype)shared;
 - (void)start;
 - (BOOL)hasActiveCarPlayOrHeadUnitSession;
+- (BOOL)shouldShowCarBubbleNow;
+- (BOOL)shouldUnblankRenderPipelineWhileLocked;
+- (BOOL)isBundleIDHostedInCarAirThreadSafe:(NSString *)bundleID;
+- (BOOL)shouldFreezeNavBundleIDThreadSafe:(NSString *)bundleID;
+- (void)syncBackgroundMapFreezeState;
 - (void)updateCurrentFullScreenFrame:(CGRect)fullFrame;
 - (void)noteCarPlayProcessVersion:(NSString *)version pid:(int)pid;
 - (void)applyWorkspaceStateFromDeskSimulator:(CASplitWorkspaceViewController *)deskWS;

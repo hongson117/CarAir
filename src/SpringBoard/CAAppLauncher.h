@@ -22,6 +22,7 @@
 
 // Finds or launches the app's canonical phone UIWindowScene FBScene (ignoring CarPlay template scenes)
 - (BOOL)isProcessRunningForBundleID:(NSString *)bundleID;
+- (BOOL)isBundleIDFrontmostOnUnlockedPhone:(NSString *)bundleID;
 - (BOOL)wasAppRecentlyClosedByUser:(NSString *)bundleID;
 - (void)clearUserClosedFlagForBundleID:(NSString *)bundleID;
 - (void)suspendBackgroundedApp:(NSString *)bundleID;

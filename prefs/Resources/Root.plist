@@ -422,13 +422,13 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>
 			<string>autoDimPhoneOnCarPlay</string>
 			<key>label</key>
-			<string>Tự giảm sáng màn iPhone sau 10s khi lái</string>
+			<string>Tự giảm sáng màn iPhone sau 15s khi lái</string>
 		</dict>
 
 		<dict>
@@ -478,7 +478,7 @@
 			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<true/>
+			<false/>
 			<key>defaults</key>
 			<string>com.carair.prefs</string>
 			<key>key</key>

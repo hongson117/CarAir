@@ -146,15 +146,18 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
                        ![dict[@"migratedCoolLifecycleV220"] boolValue] ||
                        ![dict[@"migratedCinemaV230"] boolValue] ||
                        ![dict[@"migratedManualFullV231"] boolValue] ||
-                       ![dict[@"migratedBubbleOffNoDrainV245"] boolValue])) {
+                       ![dict[@"migratedBubbleOffNoDrainV245"] boolValue] ||
+                       ![dict[@"migratedPowerSaverV250"] boolValue])) {
         NSMutableDictionary *mut = [dict mutableCopy] ?: [NSMutableDictionary dictionary];
         BOOL needV245 = ![dict[@"migratedBubbleOffNoDrainV245"] boolValue];
+        BOOL needV250 = ![dict[@"migratedPowerSaverV250"] boolValue];
         mut[@"migratedMultiMapV210"] = @YES;
         mut[@"migratedCleanVF8V205"] = @YES;
         mut[@"migratedCoolLifecycleV220"] = @YES;
         mut[@"migratedCinemaV230"] = @YES;
         mut[@"migratedManualFullV231"] = @YES;
         mut[@"migratedBubbleOffNoDrainV245"] = @YES;
+        mut[@"migratedPowerSaverV250"] = @YES;
         mut[@"showDiagnosticHUD"] = @NO;
         mut[@"wazeKeepAliveBackground"] = @NO;
         mut[@"autoCinemaFullscreenSingleApp"] = @NO;
@@ -165,6 +168,12 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
             mut[@"bubbleDisplayMode"] = @0;
             mut[@"wazeBubbleEnabled"] = @NO;
             mut[@"autoOpenSplitOnConnect"] = @NO;
+        }
+        if (needV250) {
+            // v2.5.0 Power Saver (iOS 15 & iOS 16): Auto-dim unlocked iPhone display while CarAir is active
+            // and turn off high-frequency verbose debug logging by default (INFO/WARN/ERROR still logged).
+            mut[@"autoDimPhoneOnCarPlay"] = @YES;
+            mut[@"verboseLogging"] = @NO;
         }
         if (mut[@"showFloatingDeskButton"] == nil) mut[@"showFloatingDeskButton"] = @NO;
         if (mut[@"preferredCinemaBundleID"] == nil) mut[@"preferredCinemaBundleID"] = @"com.google.ios.youtube";
@@ -227,7 +236,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.showDiagnosticHUD = NO;
 
     NSNumber *verb = dict[@"verboseLogging"];
-    self.verboseLogging = (verb != nil) ? verb.boolValue : YES;
+    self.verboseLogging = (verb != nil) ? verb.boolValue : NO;
 
     NSNumber *onCarKB = dict[@"onCarKeyboardEnabled"];
     self.onCarKeyboardEnabled = (onCarKB != nil) ? onCarKB.boolValue : YES;
@@ -239,7 +248,7 @@ NSString * const kCAPrefsChangedNotification = @"com.carair.prefs.changed";
     self.autoOpenSplitOnConnect = (autoSplit != nil) ? autoSplit.boolValue : NO;
 
     NSNumber *autoDim = dict[@"autoDimPhoneOnCarPlay"];
-    self.autoDimPhoneOnCarPlay = (autoDim != nil) ? autoDim.boolValue : NO;
+    self.autoDimPhoneOnCarPlay = (autoDim != nil) ? autoDim.boolValue : YES;
 
     NSNumber *fiveCol = dict[@"carPlayFiveColumnGrid"];
     self.carPlayFiveColumnGrid = (fiveCol != nil) ? fiveCol.boolValue : YES;

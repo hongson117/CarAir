@@ -296,12 +296,16 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
         NSString *bid = [msg substringFromIndex:7];
         CAPrefs *prefs = [CAPrefs shared];
         BOOL bridged = [prefs isAppBridged:bid];
-        NSString *reply = [NSString stringWithFormat:@"PREFS!|enabled=%d|audioMix=%d|bridged=%d|forcePhone=%d|verbose=%d",
+        BOOL hosted = [[CACarPlayManager shared] isBundleIDHostedInCarAirThreadSafe:bid];
+        BOOL freezeMap = [[CACarPlayManager shared] shouldFreezeNavBundleIDThreadSafe:bid];
+        NSString *reply = [NSString stringWithFormat:@"PREFS!|enabled=%d|audioMix=%d|bridged=%d|forcePhone=%d|verbose=%d|hosted=%d|freezeMap=%d",
                            prefs.enabled ? 1 : 0,
                            prefs.audioMixEnabled ? 1 : 0,
                            bridged ? 1 : 0,
                            prefs.forcePhoneModeForNavApps ? 1 : 0,
-                           prefs.verboseLogging ? 1 : 0];
+                           prefs.verboseLogging ? 1 : 0,
+                           hosted ? 1 : 0,
+                           freezeMap ? 1 : 0];
         NSData *outData = [reply dataUsingEncoding:NSUTF8StringEncoding];
         if (peer && self.udpFD >= 0) {
             sendto(self.udpFD, outData.bytes, outData.length, MSG_DONTWAIT, (const struct sockaddr *)peer, peerLen);
@@ -392,6 +396,13 @@ NSString * const kCAMediaTelemetryDidUpdateNotification = @"com.carair.media.tel
         int port = [parts[2] intValue];
         if (bid.length && port > 1024 && port < 65535) {
             self.clientKeyboardPorts[bid] = @(port);
+            BOOL hosted = [[CACarPlayManager shared] isBundleIDHostedInCarAirThreadSafe:bid];
+            BOOL freezeMap = [[CACarPlayManager shared] shouldFreezeNavBundleIDThreadSafe:bid];
+            if (hosted) {
+                [self sendKeyboardCommand:@"CARAIR_HOSTED|1" toBundleID:bid];
+            } else if (freezeMap) {
+                [self sendKeyboardCommand:@"MAP_FREEZE|1" toBundleID:bid];
+            }
         }
         return;
     }

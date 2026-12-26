@@ -20,7 +20,7 @@
     [[CAIPCBridge shared] start];
     [[CACarPlayManager shared] start];
     [[CAHeadUnitServer shared] start];
-        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.4.9 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d).",
+        CALogInfo(@"BOOT", @"SpringBoard launched. CarAir v2.5.0 active (enabled=%d, bridgedApps=%lu, left=%@, right=%@, cinema=%@, map=%@, bubbleMode=%ld, onCarKB=%d, powerSaver=1).",
               [CAPrefs shared].enabled,
               (unsigned long)[CAPrefs shared].bridgedBundleIDs.count,
               [CAPrefs shared].leftBundleID,
@@ -224,15 +224,15 @@ static void CAInstallPostLockRenderUnblankGuard(void) {
             notify_get_state(tok, &state);
             if (state != 1) return;
             if (![CAPrefs shared].enabled || ![CAPrefs shared].keepAliveWhenLocked) return;
-            if (![[CACarPlayManager shared] hasActiveCarPlayOrHeadUnitSession]) return;
+            if (![[CACarPlayManager shared] shouldUnblankRenderPipelineWhileLocked]) return;
 
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (![CAPrefs shared].enabled || ![CAPrefs shared].keepAliveWhenLocked) return;
-                if (![[CACarPlayManager shared] hasActiveCarPlayOrHeadUnitSession]) return;
+                if (![[CACarPlayManager shared] shouldUnblankRenderPipelineWhileLocked]) return;
                 float bl = getBacklightFn ? getBacklightFn() : 0.0f;
                 if (bl < 0.05f) {
                     setBlankedFn(0);
-                    CALogInfo(@"CARPLAY", @"[LOCK-GPU] Unblanked background GPU render pipeline while physical iPhone backlight remains OFF (factor=%.2f).", bl);
+                    CALogInfo(@"CARPLAY", @"[LOCK-GPU] Unblanked background GPU render pipeline for active CarAir overlay while backlight stays OFF (factor=%.2f).", bl);
                 }
             });
         });
@@ -249,7 +249,7 @@ static void CAInstallPostLockRenderUnblankGuard(void) {
         [[CAIPCBridge shared] start];
         [CARuntimeDumper registerNotifications];
         CAInstallPostLockRenderUnblankGuard();
-        CALogInfo(@"BOOT", @"CarAirSB v2.4.9 initialized SpringBoard UIRootSceneWindow host + Full iOS 15-16 Rootless/RootHide/Rootful + Zero-Idle Waze Drain.");
+        CALogInfo(@"BOOT", @"CarAirSB v2.5.0 initialized SpringBoard UIRootSceneWindow host + Full iOS 15-16 Rootless/RootHide/Rootful + Deep Map Freeze & Power Saver.");
         %init;
 
         dispatch_async(dispatch_get_main_queue(), ^{

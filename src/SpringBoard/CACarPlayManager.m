@@ -110,6 +110,9 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 @property (nonatomic, copy) NSString *savedSingleBundleID;
 @property (nonatomic, copy) NSString *savedLeftBundleID;
 @property (nonatomic, copy) NSString *savedRightBundleID;
+@property (nonatomic, strong) NSSet<NSString *> *threadSafeVisibleBundleIDs;
+@property (atomic, assign) BOOL threadSafeOverlayCovering;
+@property (nonatomic, strong) NSMutableSet<NSString *> *frozenBackgroundNavBids;
 @end
 
 @implementation CACarPlayManager
@@ -136,6 +139,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
         _savedPhoneBrightness = -1.0;
         _mediaBundlesToResumeOnReturn = [NSMutableSet set];
         _navAppsUsedInCarPlaySession = [NSMutableSet set];
+        _frozenBackgroundNavBids = [NSMutableSet set];
+        _threadSafeVisibleBundleIDs = [NSSet set];
         _carPlayActiveNotifyToken = -1;
         _appleMusicAllowedNotifyToken = -1;
     }
@@ -144,6 +149,149 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (BOOL)hasActiveCarPlayOrHeadUnitSession {
     return (self.carRootWindow != nil || (self.overlayVisible && self.offscreenHeadUnitWindow != nil));
+}
+
+- (BOOL)shouldUnblankRenderPipelineWhileLocked {
+    // Only keep mainDisplay's background GPU render queue unblanked when CarAir is ACTIVELY projecting
+    // a visible app onto the car screen (NOT on CarPlay Home, camera borrow, or parked/disconnected!).
+    return (self.overlayVisible &&
+            !self.carScreenTemporarilyUnavailable &&
+            [self hasActiveCarPlayOrHeadUnitSession]);
+}
+
+- (void)reblankDisplayPipelineIfLockedAndIdle {
+    if ([self shouldUnblankRenderPipelineWhileLocked]) return;
+    static void (*sSetBlankedFn)(int) = NULL;
+    static float (*sGetBacklightFn)(void) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        sSetBlankedFn = (void (*)(int))dlsym(RTLD_DEFAULT, "BKSDisplayServicesSetScreenBlanked");
+        sGetBacklightFn = (float (*)(void))dlsym(RTLD_DEFAULT, "BKSHIDServicesGetBacklightFactor");
+    });
+    if (!sSetBlankedFn) return;
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    BOOL isLocked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+        ? [[lsCls sharedInstance] isUILocked] : NO;
+    float bl = sGetBacklightFn ? sGetBacklightFn() : 1.0f;
+    if (isLocked && bl < 0.05f) {
+        sSetBlankedFn(1);
+        CALogInfo(@"CARPLAY", @"[LOCK-GPU] Re-blanked mainDisplay GPU pipeline while iPhone locked & CarAir idle (deep sleep 0 mW).");
+    }
+}
+
+- (void)unblankDisplayPipelineIfLockedAndActive {
+    if (![CAPrefs shared].enabled || ![CAPrefs shared].keepAliveWhenLocked) return;
+    if (![self shouldUnblankRenderPipelineWhileLocked]) return;
+    static void (*sSetBlankedFn)(int) = NULL;
+    static float (*sGetBacklightFn)(void) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        sSetBlankedFn = (void (*)(int))dlsym(RTLD_DEFAULT, "BKSDisplayServicesSetScreenBlanked");
+        sGetBacklightFn = (float (*)(void))dlsym(RTLD_DEFAULT, "BKSHIDServicesGetBacklightFactor");
+    });
+    if (!sSetBlankedFn) return;
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    BOOL isLocked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+        ? [[lsCls sharedInstance] isUILocked] : NO;
+    float bl = sGetBacklightFn ? sGetBacklightFn() : 1.0f;
+    if (isLocked && bl < 0.05f) {
+        sSetBlankedFn(0);
+    }
+}
+
+- (void)refreshThreadSafeHostedSnapshot {
+    NSMutableSet<NSString *> *vis = [NSMutableSet set];
+    if (self.overlayVisible && self.carWorkspace && !self.carScreenTemporarilyUnavailable) {
+        if (self.carWorkspace.mode == CAWorkspaceModeSingleApp && self.carWorkspace.activeSingleBundleID.length) {
+            [vis addObject:self.carWorkspace.activeSingleBundleID];
+        } else if (self.carWorkspace.mode == CAWorkspaceModeSplitScreen) {
+            if (self.carWorkspace.leftBundleID.length) [vis addObject:self.carWorkspace.leftBundleID];
+            if (self.carWorkspace.rightBundleID.length) [vis addObject:self.carWorkspace.rightBundleID];
+        }
+    }
+    @synchronized (self) {
+        self.threadSafeVisibleBundleIDs = [vis copy];
+    }
+    self.threadSafeOverlayCovering = (self.isConnectedToExternalCarPlay &&
+                                      self.overlayVisible &&
+                                      !self.carScreenTemporarilyUnavailable);
+}
+
+- (BOOL)isBundleIDHostedInCarAirThreadSafe:(NSString *)bundleID {
+    if (!bundleID.length) return NO;
+    @synchronized (self) {
+        return [self.threadSafeVisibleBundleIDs containsObject:bundleID];
+    }
+}
+
+- (BOOL)shouldFreezeNavBundleIDThreadSafe:(NSString *)bundleID {
+    if (!bundleID.length || ![CAPrefs isNavigationBundleID:bundleID]) return NO;
+    if (!self.threadSafeOverlayCovering) return NO;
+    if ([self isBundleIDHostedInCarAirThreadSafe:bundleID]) return NO;
+    if ([CAPrefs shared].bubbleDisplayMode != 0 || [CAPrefs shared].wazeKeepAliveBackground) {
+        NSString *prefMap = [CAPrefs shared].preferredMapBundleID ?: @"com.waze.iphone";
+        if ([bundleID isEqualToString:prefMap]) return NO;
+    }
+    return YES;
+}
+
+- (void)syncBackgroundMapFreezeState {
+    [self refreshThreadSafeHostedSnapshot];
+    if (!self.isConnectedToExternalCarPlay) return;
+
+    NSMutableOrderedSet<NSString *> *navBids = [NSMutableOrderedSet orderedSetWithArray:@[
+        @"com.apple.Maps",
+        @"com.waze.iphone",
+        @"com.google.Maps"
+    ]];
+    NSString *prefMap = [CAPrefs shared].preferredMapBundleID;
+    if (prefMap.length && [CAPrefs isNavigationBundleID:prefMap]) {
+        [navBids addObject:prefMap];
+    }
+
+    BOOL covering = (self.overlayVisible && !self.carScreenTemporarilyUnavailable);
+    BOOL bubbleActive = ([CAPrefs shared].bubbleDisplayMode != 0 && [self shouldShowCarBubbleNow]);
+    NSString *desiredBubbleMap = self.activeKeepAliveMapBid.length ? self.activeKeepAliveMapBid : (prefMap ?: @"com.waze.iphone");
+
+    for (NSString *bid in navBids) {
+        BOOL visibleInCarAir = (covering && self.carWorkspace && [self.carWorkspace isBundleIDCurrentlyVisible:bid]);
+        if (visibleInCarAir) {
+            [self.frozenBackgroundNavBids removeObject:bid];
+            [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|1" toBundleID:bid];
+            [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|0" toBundleID:bid];
+            continue;
+        }
+
+        if (covering && (bubbleActive || [CAPrefs shared].wazeKeepAliveBackground) && [bid isEqualToString:desiredBubbleMap]) {
+            [self.frozenBackgroundNavBids removeObject:bid];
+            [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|0" toBundleID:bid];
+            [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bid];
+            continue;
+        }
+
+        BOOL frontOnUnlockedPhone = [[CAAppLauncher shared] isBundleIDFrontmostOnUnlockedPhone:bid];
+        if (!covering || frontOnUnlockedPhone) {
+            if ([self.frozenBackgroundNavBids containsObject:bid]) {
+                [self.frozenBackgroundNavBids removeObject:bid];
+                [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|0" toBundleID:bid];
+            }
+            continue;
+        }
+
+        // CarAir overlay is actively covering CarPlay (e.g. 1-Screen YouTube or 2-Screen YouTube+Waze)
+        // and this nav app (especially CarPlay Dashboard's hidden com.apple.Maps!) is occluded underneath:
+        // Deep-freeze its Metal/GL CADisplayLink (0 FPS / 0% GPU) and background CLLocationManager (0% GPS)!
+        [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|0" toBundleID:bid];
+        [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|1" toBundleID:bid];
+        if (![self.frozenBackgroundNavBids containsObject:bid]) {
+            [self.frozenBackgroundNavBids addObject:bid];
+            if ([[CAAppLauncher shared] isProcessRunningForBundleID:bid]) {
+                CALogInfo(@"POWER", @"[MAP-FREEZE] Froze occluded background nav app %@ (0 FPS Metal + 0%% GPS) while CarAir overlay is active.", bid);
+            }
+        }
+    }
 }
 
 - (void)updateCurrentFullScreenFrame:(CGRect)fullFrame {
@@ -160,7 +308,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)ensureFreshCarPlayProcessOnUpgradeIfNeeded {
-    NSString * const kExpectedVer = @"2.4.9";
+    NSString * const kExpectedVer = @"2.5.0";
     Class pmCls = NSClassFromString(@"FBProcessManager");
     if (!pmCls || ![pmCls respondsToSelector:@selector(sharedInstance)]) return;
     NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:@"com.apple.CarPlayApp"];
@@ -495,6 +643,11 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
         [[CAIPCBridge shared] setGPSFallbackActive:(self.isConnectedToExternalCarPlay && bubbleVis)];
     }
+    [self syncBackgroundMapFreezeState];
+    [self updateAutoDimPhoneState];
+    if (self.overlayVisible) {
+        [self unblankDisplayPipelineIfLockedAndActive];
+    }
 }
 
 - (void)handleWazeTelemetryForIdleCheck:(NSNotification *)note {
@@ -672,15 +825,19 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 }
 
 - (void)updateAutoDimPhoneState {
-    [self.autoDimTimer invalidate];
-    self.autoDimTimer = nil;
-
-    if (self.isConnectedToExternalCarPlay && self.carRootWindow != nil && [CAPrefs shared].autoDimPhoneOnCarPlay) {
-        self.autoDimTimer = [NSTimer scheduledTimerWithTimeInterval:10.0
-                                                             target:self
-                                                           selector:@selector(applyPhoneAutoDimNow)
-                                                           userInfo:nil
-                                                            repeats:NO];
+    BOOL wantDim = (self.isConnectedToExternalCarPlay &&
+                    self.overlayVisible &&
+                    !self.carScreenTemporarilyUnavailable &&
+                    self.carRootWindow != nil &&
+                    [CAPrefs shared].autoDimPhoneOnCarPlay);
+    if (wantDim) {
+        if (!self.didAutoDimPhone && !self.autoDimTimer) {
+            self.autoDimTimer = [NSTimer scheduledTimerWithTimeInterval:15.0
+                                                                 target:self
+                                                               selector:@selector(applyPhoneAutoDimNow)
+                                                               userInfo:nil
+                                                                repeats:NO];
+        }
     } else {
         [self restorePhoneBrightnessIfNeeded];
     }
@@ -688,15 +845,19 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)applyPhoneAutoDimNow {
     self.autoDimTimer = nil;
-    if (!self.isConnectedToExternalCarPlay || ![CAPrefs shared].autoDimPhoneOnCarPlay) return;
+    if (!self.isConnectedToExternalCarPlay || !self.overlayVisible || ![CAPrefs shared].autoDimPhoneOnCarPlay) return;
+    Class lsCls = NSClassFromString(@"SBLockScreenManager");
+    BOOL isLocked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+        ? [[lsCls sharedInstance] isUILocked] : NO;
+    if (isLocked) return; // Never touch backlight when iPhone is already locked!
     UIScreen *mainScr = [UIScreen mainScreen];
-    if (!mainScr) return;
+    if (!mainScr || mainScr.brightness <= 0.05) return;
     if (!self.didAutoDimPhone) {
         self.savedPhoneBrightness = mainScr.brightness;
         self.didAutoDimPhone = YES;
     }
     mainScr.brightness = 0.01;
-    CALogInfo(@"CARPLAY", @"[AUTO-DIM] Dimmed unlocked iPhone brightness (saved=%.2f -> 0.01) while driving.", self.savedPhoneBrightness);
+    CALogInfo(@"POWER", @"[AUTO-DIM] Dimmed unlocked iPhone brightness (saved=%.2f -> 0.01) while driving.", self.savedPhoneBrightness);
 }
 
 - (void)restorePhoneBrightnessIfNeeded {
@@ -1147,6 +1308,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
 - (void)recoverPresentersAndMediaAfterCarCameraReturn {
     if (!self.overlayVisible || !self.carWorkspace) return;
+    [self unblankDisplayPipelineIfLockedAndActive];
+    [self syncBackgroundMapFreezeState];
 
     NSArray<NSString *> *visibleMedia = [self.carWorkspace currentlyVisibleMediaBundleIDs];
     NSSet<NSString *> *explicitTargets = [self.mediaBundlesToResumeOnReturn copy];
@@ -1154,6 +1317,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     self.shouldAutoResumeMediaOnScreenReturn = NO;
     [self.mediaBundlesToResumeOnReturn removeAllObjects];
+    [self.frozenBackgroundNavBids removeAllObjects];
+    [self refreshThreadSafeHostedSnapshot];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.apple.Maps"];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.waze.iphone"];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.google.Maps"];
+    [self reblankDisplayPipelineIfLockedAndIdle];
 
     NSMutableOrderedSet<NSString *> *allMediaTargets = [NSMutableOrderedSet orderedSetWithArray:(visibleMedia ?: @[])];
     if (explicitTargets.count) {
@@ -1423,6 +1592,7 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     [self syncCarRootWindowVisibility];
     [self syncMapBackgroundKeepAlive];
+    [self reblankDisplayPipelineIfLockedAndIdle];
     [self snapshotActiveSessionForWirelessResume];
     [self broadcastStateToCarPlayApp];
     CALogInfo(@"CARPLAY", @"Hid CarAir workspace to native CarPlay Home (released hosted scenes, bubbleMode=%ld).",
@@ -1571,6 +1741,8 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
 
     if ([CAPrefs shared].wirelessAutoResume) {
         [self cancelWirelessGraceTimer];
+        [self refreshThreadSafeHostedSnapshot];
+        [self reblankDisplayPipelineIfLockedAndIdle];
         CALogWarn(@"CARPLAY", @"CarPlay screen unavailable (car camera / borrow, wireless=%d) — holding scenes & arming media resume for 60s grace...",
                   self.isWirelessSession);
         self.wirelessGraceTimer = [NSTimer scheduledTimerWithTimeInterval:60.0
@@ -1631,6 +1803,12 @@ static Class CAEnsureCarPlayRootSceneWindowClass(void) {
     self.lastCameraResumeTargets = nil;
     self.telemetryBootstrapGen++;
     [self.mediaBundlesToResumeOnReturn removeAllObjects];
+    [self.frozenBackgroundNavBids removeAllObjects];
+    [self refreshThreadSafeHostedSnapshot];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.apple.Maps"];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.waze.iphone"];
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARPLAY_EXIT" toBundleID:@"com.google.Maps"];
+    [self reblankDisplayPipelineIfLockedAndIdle];
 
     if (![CADeskSimulatorManager shared].isPresentingSimulator) {
         if (self.activeKeepAliveMapBid.length) {

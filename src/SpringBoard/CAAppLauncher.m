@@ -1,10 +1,12 @@
 #import "CAAppLauncher.h"
+#import "CACarPlayManager.h"
 #import "CAIPCBridge.h"
 #import "CAPrefs.h"
 #import "CALogger.h"
 #import "CARootPath.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <dlfcn.h>
 #include <signal.h>
 
 @implementation CAAppEntry
@@ -395,25 +397,38 @@
     });
 }
 
-- (void)ensureDisplayPipelineReadyForColdLaunch {
-    // When cold-launching OpenGL/Metal vector-map apps (Waze Mod, Google Maps) while the iPhone screen
-    // sits dimmed/off in the car console or on a desk, iOS halts CADisplay.mainDisplay's initial vsync
-    // until SBBacklightController wakes the display pipeline once. After initial GPU context creation,
-    // SBMainDisplaySceneManager + bls_setLiveUpdating keep rendering live even after the screen re-sleeps!
+- (void)ensureDisplayPipelineReadyForColdLaunchForBundleID:(NSString *)bundleID {
+    // v2.5.0 Battery Fix (iOS 15 & iOS 16):
+    // NEVER call unlockUIFromSource:1 or turnOnScreenFullyWithBacklightSource:1 while the iPhone is locked!
+    // Doing so lit up the physical Passcode screen at 40%+ brightness for 25+ minutes (burning ~10% battery).
+    // Instead, silently unblank ONLY the background GPU render queue via BKSDisplayServicesSetScreenBlanked(0)
+    // so the physical OLED/LCD backlight stays 100% OFF (0 mW) while CADisplay.mainDisplay VSync starts cleanly!
+    static void (*sSetBlankedFn)(int) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        sSetBlankedFn = (void (*)(int))dlsym(RTLD_DEFAULT, "BKSDisplayServicesSetScreenBlanked");
+    });
+
     Class blCls = NSClassFromString(@"SBBacklightController");
+    BOOL isDim = NO;
     if (blCls && [blCls respondsToSelector:@selector(sharedInstance)]) {
         SBBacklightController *bl = [blCls sharedInstance];
-        BOOL isDim = [bl respondsToSelector:@selector(screenIsDim)] ? [bl screenIsDim] : YES;
-        if (isDim && [bl respondsToSelector:@selector(turnOnScreenFullyWithBacklightSource:)]) {
-            [bl turnOnScreenFullyWithBacklightSource:1];
-        }
+        isDim = [bl respondsToSelector:@selector(screenIsDim)] ? [bl screenIsDim] : NO;
     }
     Class lsCls = NSClassFromString(@"SBLockScreenManager");
-    if (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)]) {
-        SBLockScreenManager *ls = [lsCls sharedInstance];
-        if ([ls respondsToSelector:@selector(isUILocked)] && [ls isUILocked]) {
-            if ([ls respondsToSelector:@selector(unlockUIFromSource:withOptions:)]) {
-                [ls unlockUIFromSource:1 withOptions:nil];
+    BOOL isLocked = (lsCls && [lsCls respondsToSelector:@selector(sharedInstance)])
+        ? [[lsCls sharedInstance] isUILocked] : NO;
+
+    if (isDim || isLocked) {
+        if (sSetBlankedFn) {
+            sSetBlankedFn(0);
+            CALogInfo(@"CARPLAY", @"[COLD-GPU] Silently unblanked GPU pipeline for %@ without waking physical screen (dim=%d, locked=%d).",
+                      bundleID ?: @"?", isDim, isLocked);
+        } else if ([CAPrefs isNavigationBundleID:bundleID] && blCls && [blCls respondsToSelector:@selector(sharedInstance)]) {
+            SBBacklightController *bl = [blCls sharedInstance];
+            if ([bl respondsToSelector:@selector(turnOnScreenFullyWithBacklightSource:)]) {
+                [bl turnOnScreenFullyWithBacklightSource:1];
             }
         }
     }
@@ -422,7 +437,7 @@
 - (void)startSceneTransactionForBundleID:(NSString *)bundleID
                               completion:(void (^)(FBScene *scene, NSError *error))completion {
     @try {
-        [self ensureDisplayPipelineReadyForColdLaunch];
+        [self ensureDisplayPipelineReadyForColdLaunchForBundleID:bundleID];
         FBSDisplayConfiguration *mainDisp = [[NSClassFromString(@"FBDisplayManager") sharedInstance] mainConfiguration];
         Class txCls = NSClassFromString(@"FBApplicationUpdateScenesTransaction");
         if (!txCls || !mainDisp) {
@@ -582,9 +597,18 @@
             CALogWarn(@"SCENE", @"suspendBackgroundedApp(%@) exception: %@", bundleID, e);
         }
     }
+    [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|0" toBundleID:bundleID];
     if ([CAPrefs isNavigationBundleID:bundleID]) {
-        // Freeze map CADisplayLink / MTKView / GLKView (0 FPS / 0% GPU) while keeping pure GPS & speed-limit telemetry alive in 1-Screen!
-        [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+        BOOL needBubbleGPS = [self.keepAliveBundleIDs containsObject:bundleID] ||
+                             ([CAPrefs shared].bubbleDisplayMode != 0 &&
+                              [[CACarPlayManager shared] shouldShowCarBubbleNow]);
+        if (needBubbleGPS) {
+            // Freeze map CADisplayLink / MTKView / GLKView (0 FPS / 0% GPU) while keeping pure GPS telemetry alive for 1-Screen Bubble!
+            [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bundleID];
+        } else {
+            // Deep-freeze BOTH GPU (0 FPS) AND background GPS (0% locationd) when Bubble is OFF!
+            [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|1" toBundleID:bundleID];
+        }
     }
 }
 
@@ -768,6 +792,8 @@
     rec.targetOrientation = orientation;
     rec.targetDisplayConfig = displayConfig ?: rec.originalDisplayConfig;
     if (rec.bundleID.length) {
+        [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|1" toBundleID:rec.bundleID];
+        [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|0" toBundleID:rec.bundleID];
         [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|0" toBundleID:rec.bundleID];
     }
 }
@@ -794,8 +820,13 @@
                 [self applyHostedOverrideIfNeededForScene:scene mutableSettings:s];
             }];
         } @catch (__unused NSException *e) {}
+        [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|0" toBundleID:bid];
         [[CAIPCBridge shared] sendKeyboardCommand:@"HEADLESS_GPS|1" toBundleID:bid];
         return;
+    }
+
+    if (bid.length) {
+        [[CAIPCBridge shared] sendKeyboardCommand:@"CARAIR_HOSTED|0" toBundleID:bid];
     }
 
     if (rec.underLockAssertion && [rec.underLockAssertion respondsToSelector:@selector(invalidate)]) {
@@ -990,6 +1021,13 @@
             }
         }
         if (activelyHosted) continue;
+
+        if ([bid isEqualToString:@"com.apple.Maps"]) {
+            // Do NOT SIGTERM com.apple.Maps while CarPlay Dashboard is active — CarPlay immediately respawns it
+            // in a CPU-spike loop! Instead freeze its Metal DisplayLink + GPS in-place (0% CPU / 0% GPU / 0% GPS).
+            [[CAIPCBridge shared] sendKeyboardCommand:@"MAP_FREEZE|1" toBundleID:bid];
+            continue;
+        }
 
         NSArray<FBProcess *> *procs = [[pmCls sharedInstance] processesForBundleIdentifier:bid];
         for (FBProcess *p in procs) {
